@@ -3,10 +3,6 @@ title: "TE results: correlation with atributes and models comparison"
 output: html_notebook
 ---
 
-%%%%%%%%%%%%%%%%%%%%%
-CAMBIAR LOS TERCILES ANTES DE SUBIR
-$$$$$$$$$$$$$$$$$$$$$$$$$$$$$
-
 Load libraries
 ```{r}
 library(readr)
