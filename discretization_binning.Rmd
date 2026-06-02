@@ -1,0 +1,1427 @@
+---
+title: "Distribution analysis and binning"
+output: html_notebook
+---
+
+```{r}
+library(tidyverse)
+library(ggplot2)
+library(scales)
+library(readr)
+library(purrr)
+library(dplyr)
+library(e1071)
+library(tidyr)
+library(knitr)
+library(kableExtra)
+library(sf)
+library(rnaturalearth)
+library(RTransferEntropy)
+library(pbapply)
+
+```
+
+Read the CAMELS-GB time series and the topographic data
+
+```{r}
+
+data_dir <- "C:/.../8344e4f3-d2ea-44f5-8afa-86d2987543a9/data"
+knitr::opts_knit$set(root.dir = data_dir)
+setwd(data_dir)
+
+timeseries_folder <- file.path(data_dir, "timeseries")
+load_catchment_timeseries <- function(file_path) {
+  df <- readr::read_csv(file_path, show_col_types = FALSE)
+
+  gauge_id <- stringr::str_extract(basename(file_path), "(?<=timeseries_)\\d+(?=_)")
+
+  
+  df$gauge_id <- gauge_id
+  
+  return(df)
+}
+
+topo_data <- read_csv("CAMELS_GB_topographic_attributes.csv", show_col_types = FALSE)
+
+glimpse(topo_data)
+
+# Plot all catchment locations
+ggplot(topo_data, aes(x = gauge_lon, y = gauge_lat)) +
+  geom_point(alpha = 0.6, color = "steelblue") +
+  coord_fixed() +
+  theme_minimal(base_size = 14) +
+  labs(
+    title = "CAMELS-GB Catchment Locations",
+    x = "Longitude",
+    y = "Latitude",
+    caption = "Data source: CAMELS-GB"
+  )
+
+timeseries_files <- list.files(timeseries_folder, pattern = "\\.csv$", full.names = TRUE)
+all_timeseries <- map_dfr(timeseries_files, load_catchment_timeseries)
+
+glimpse(all_timeseries)
+
+```
+
+```{r}
+colnames(all_timeseries)
+
+```
+
+Summaries of the distributions of P, Q and PET
+
+```{r}
+
+# Per-catchment summary (ignoring zeros for skewness/kurtosis)
+catchment_stats <- all_timeseries %>%
+  group_by(gauge_id) %>%
+  summarise(
+    # Precipitation
+    mean_precip = mean(precipitation, na.rm = TRUE),
+    median_precip = median(precipitation, na.rm = TRUE),
+    sd_precip = sd(precipitation, na.rm = TRUE),
+    skew_precip = skewness(precipitation[precipitation > 0], na.rm = TRUE),
+    kurt_precip = kurtosis(precipitation[precipitation > 0], na.rm = TRUE),
+    
+    # Specific discharge
+    mean_q = mean(discharge_spec, na.rm = TRUE),
+    median_q = median(discharge_spec, na.rm = TRUE),
+    sd_q = sd(discharge_spec, na.rm = TRUE),
+    skew_q = skewness(discharge_spec[discharge_spec > 0], na.rm = TRUE),
+    kurt_q = kurtosis(discharge_spec[discharge_spec > 0], na.rm = TRUE),
+    
+    # PET
+    mean_pet = mean(pet, na.rm = TRUE),
+    median_pet = median(pet, na.rm = TRUE),
+    sd_pet = sd(pet, na.rm = TRUE),
+    skew_pet = skewness(pet[pet > 0], na.rm = TRUE),
+    kurt_pet = kurtosis(pet[pet > 0], na.rm = TRUE)
+  ) %>%
+  ungroup()
+
+# Overall summary across all catchments
+overall_stats <- catchment_stats %>%
+  summarise(across(everything(), mean, na.rm = TRUE))
+
+# Display
+print(catchment_stats)
+print(overall_stats)
+
+```
+
+How do catchments differ from each other in terms of the summary:
+```{r}
+# Helper function
+summarise_metric <- function(df, variable, metric) {
+  col <- df[[paste0(metric, "_", variable)]]
+  ids <- df$gauge_id
+  list(
+    metric = metric,
+    mean_value = mean(col, na.rm = TRUE),
+    min_value = min(col, na.rm = TRUE),
+    min_id = ids[which.min(col)],
+    max_value = max(col, na.rm = TRUE),
+    max_id = ids[which.max(col)]
+  )
+}
+
+# Metrics and variables
+metrics <- c("mean", "median", "sd", "skew", "kurt")
+variables <- c("precip", "q", "pet")
+
+# Build summary table
+summary_list <- lapply(variables, function(var) {
+  do.call(rbind, lapply(metrics, function(met) {
+    sm <- summarise_metric(catchment_stats, var, met)
+    data.frame(
+      variable = var,
+      metric = sm$metric,
+      mean = round(sm$mean_value, 3),
+      min = round(sm$min_value, 3),
+      min_id = sm$min_id,
+      max = round(sm$max_value, 3),
+      max_id = sm$max_id
+    )
+  }))
+})
+
+summary_table <- bind_rows(summary_list)
+
+# View nicely
+print(summary_table)
+
+```
+
+Extract the 'extreme' catchments
+
+```{r}
+# Collect all unique gauge_ids from min and max columns
+extreme_gauges <- unique(c(summary_table$min_id, summary_table$max_id))
+
+```
+
+```{r}
+extreme_timeseries <- all_timeseries %>%
+  filter(gauge_id %in% extreme_gauges)
+
+```
+
+```{r}
+length(extreme_gauges)         # How many unique "extreme" catchments
+length(unique(extreme_timeseries$gauge_id))  
+
+```
+
+Check how complete they are
+```{r}
+extreme_completeness <- extreme_timeseries %>%
+  group_by(gauge_id) %>%
+  summarise(
+    n_days = n(),
+    start_date = min(date),
+    end_date = max(date),
+
+    missing_precip = sum(is.na(precipitation)),
+    missing_discharge = sum(is.na(discharge_spec)),
+
+    pct_missing_precip =
+      100 * mean(is.na(precipitation)),
+
+    pct_missing_discharge =
+      100 * mean(is.na(discharge_spec))
+  ) %>%
+  arrange(desc(n_days))
+
+print(extreme_completeness)
+
+```
+
+Filter the ones that are too incomplete
+```{r}
+# Summarize missing counts per catchment
+catchment_missing <- extreme_timeseries %>%
+  group_by(gauge_id) %>%
+  summarise(
+    n_days = n(),
+    missing_discharge = sum(is.na(discharge_spec)),
+    pct_missing_discharge =
+      100 * mean(is.na(discharge_spec))
+  )
+
+# Keep catchments with <= 20% missing discharge
+good_catchments <- catchment_missing %>%
+  filter(missing_discharge <= 0.20 * n_days) %>%
+  pull(gauge_id)
+
+# Filter time series
+filtered_timeseries <- extreme_timeseries %>%
+  filter(gauge_id %in% good_catchments)
+```
+
+
+Count and summarize them
+```{r}
+# Count remaining catchments
+num_catchments <- filtered_timeseries %>%
+  distinct(gauge_id) %>%
+  nrow()
+
+cat("Number of catchments after filtering:", num_catchments, "\n")
+
+# Completeness summary
+filtered_summary <- filtered_timeseries %>%
+  group_by(gauge_id) %>%
+  summarise(
+    n_days = n(),
+
+    start_date = min(date),
+    end_date = max(date),
+
+    missing_precip = sum(is.na(precipitation)),
+    missing_discharge = sum(is.na(discharge_spec)),
+    missing_pet = sum(is.na(pet)),
+
+    pct_missing_precip =
+      100 * mean(is.na(precipitation)),
+
+    pct_missing_discharge =
+      100 * mean(is.na(discharge_spec)),
+
+    pct_missing_pet =
+      100 * mean(is.na(pet))
+  ) %>%
+  arrange(desc(n_days))
+
+print(filtered_summary)
+```
+
+
+```{r}
+colnames(filtered_timeseries)
+
+```
+
+```{r}
+unique(extreme_timeseries$gauge_id)
+
+```
+
+```{r}
+unique(filtered_timeseries$gauge_id)
+
+```
+
+Summarize the catchments in a table
+```{r}
+extreme_summary_filtered <- bind_rows(
+  summary_table %>%
+    transmute(
+      variable,
+      metric,
+      value = min,
+      gauge_id = min_id,
+      extreme = "Minimum"
+    ),
+  
+  summary_table %>%
+    transmute(
+      variable,
+      metric,
+      value = max,
+      gauge_id = max_id,
+      extreme = "Maximum"
+    )
+) %>%
+  filter(gauge_id %in% good_catchments)
+```
+
+```{r}
+extreme_summary_filtered <- extreme_summary_filtered %>%
+  mutate(
+    variable = recode(
+      variable,
+      precip = "Precipitation",
+      q = "Discharge",
+      pet = "PET"
+    ),
+    
+    metric = recode(
+      metric,
+      mean = "Mean",
+      median = "Median",
+      sd = "Standard deviation",
+      skew = "Skewness",
+      kurt = "Kurtosis"
+    ),
+    
+    value = round(value, 3)
+  ) %>%
+  rename(
+    `Gauge ID` = gauge_id,
+    Variable = variable,
+    Metric = metric,
+    Extreme = extreme,
+    Value = value
+  )
+```
+
+```{r}
+extreme_summary_filtered %>%
+  kable(
+    caption = "Quality-controlled extreme catchments based on hydroclimatic summary statistics (n = 15).",
+    booktabs = TRUE,
+    align = "c"
+  ) %>%
+  kable_styling(
+    latex_options = c("hold_position", "striped"),
+    full_width = FALSE
+  )
+```
+
+```{r}
+length(unique(good_catchments))
+sort(unique(good_catchments))
+```
+
+Show them on the map
+
+```{r}
+extreme_topo_filtered <- topo_data %>%
+  filter(gauge_id %in% good_catchments)
+```
+
+```{r}
+length(unique(extreme_topo_filtered$gauge_id))
+```
+
+```{r}
+
+uk <- ne_countries(scale = "medium", country = "United Kingdom", returnclass = "sf")
+
+ggplot() +
+  geom_sf(data = uk, fill = "grey95", color = "black", linewidth = 0.4) +
+  
+  # all catchments (context)
+  geom_point(
+    data = topo_data,
+    aes(x = gauge_lon, y = gauge_lat),
+    color = "grey75",
+    alpha = 0.4,
+    size = 1
+  ) +
+  
+  # QC-filtered extreme catchments (FINAL SET)
+  geom_point(
+    data = extreme_topo_filtered,
+    aes(x = gauge_lon, y = gauge_lat),
+    color = "red",
+    size = 3
+  ) +
+  
+  coord_sf(xlim = c(-8, 2), ylim = c(49, 61)) +
+  
+  labs(
+    title = "Quality-Controlled Extreme Catchments (n = 15)",
+    subtitle = "Selected based on hydroclimatic extremes and data completeness",
+    x = NULL,
+    y = NULL
+  ) +
+  
+  theme_minimal() +
+  theme(
+    panel.grid = element_blank(),
+    axis.text = element_blank(),
+    axis.ticks = element_blank()
+  )
+```
+
+```{r}
+uk <- ne_countries(scale = "medium", country = "United Kingdom", returnclass = "sf")
+
+p_map <- ggplot() +
+  geom_sf(data = uk, fill = "grey95", color = "black", linewidth = 0.4) +
+  
+  geom_point(
+    data = topo_data,
+    aes(x = gauge_lon, y = gauge_lat),
+    color = "grey75",
+    alpha = 0.4,
+    size = 1
+  ) +
+  
+  geom_point(
+    data = extreme_topo_filtered,
+    aes(x = gauge_lon, y = gauge_lat),
+    color = "red",
+    size = 3
+  ) +
+  
+  coord_sf(xlim = c(-8, 2), ylim = c(49, 61)) +
+  
+  labs(
+    #title = "Quality-Controlled Extreme Catchments (n = 15)",
+    x = NULL,
+    y = NULL
+  ) +
+  
+  theme_minimal() +
+  theme(
+    panel.grid = element_blank(),
+    axis.text = element_blank(),
+    axis.ticks = element_blank()
+  )
+```
+
+```{r}
+ggsave(
+  filename = "figures/extreme_catchments_map.pdf",
+  plot = p_map,
+  width = 7,
+  height = 6
+)
+```
+
+
+Test different quantiles division for TE from P to Q
+```{r}
+
+# Get unique gauge_ids from filtered_timeseries
+extreme_ids <- unique(filtered_timeseries$gauge_id)
+
+custom_quantiles <- list(
+  "5-95%" = c(5, 95),
+  "Quartiles" = c(5, 25, 75, 95),
+  "Terciles" = c(33.33, 66.67),
+  "Septiles" = c(1, 5, 25, 50, 75, 95, 99),
+  "Quintiles" = c(0, 20, 40, 60, 80, 100),
+  "Deciles" = seq(0, 100, by = 10),
+  "20 bins" = seq(0, 100, by = 5)
+)
+
+get_significance <- function(p) {
+  if (is.na(p)) return("")
+  if (p < 0.001) return("***")
+  if (p < 0.01) return("**")
+  if (p < 0.05) return("*")
+  if (p < 0.1) return(".")
+  return("")
+}
+
+all_ete_results <- data.frame()
+
+for (cid in extreme_ids) {
+  catchment_data <- filtered_timeseries %>%
+    filter(gauge_id == cid) %>%
+    arrange(date)
+  
+  x_real <- catchment_data$precipitation
+  y_real <- catchment_data$discharge_spec
+  
+  # Skip catchments with insufficient data
+  if (length(x_real) < 10 | length(y_real) < 10) {
+    warning(paste("Skipping catchment", cid, "- insufficient data"))
+    next
+  }
+  
+  for (q_name in names(custom_quantiles)) {
+    qs <- custom_quantiles[[q_name]]
+    qs_filtered <- qs[qs > 0 & qs < 100]
+    
+    te_result <- tryCatch({
+      transfer_entropy(
+        x_real, y_real,
+        lx = 1, ly = 1,
+        entropy = "Shannon",
+        type = "quantiles",
+        quantiles = qs_filtered,
+        nboot = 100,
+        quiet = TRUE
+      )
+    }, error = function(e) {
+      warning(paste("Error for catchment", cid, "quantile set", q_name, ":", e$message))
+      return(NULL)
+    })
+    
+    if (is.null(te_result)) next
+    
+    ete_xy <- te_result$coef["X->Y", "ete"]
+    ete_yx <- te_result$coef["Y->X", "ete"]
+    p_xy <- te_result$coef["X->Y", "p-value"]
+    p_yx <- te_result$coef["Y->X", "p-value"]
+    
+    all_ete_results <- bind_rows(
+      all_ete_results,
+      data.frame(
+        gauge_id = cid,
+        quantile_set = q_name,
+        direction = "precip → discharge",
+        ete = ete_xy,
+        pval = p_xy,
+        signif = get_significance(p_xy)
+      ),
+      data.frame(
+        gauge_id = cid,
+        quantile_set = q_name,
+        direction = "discharge → precip",
+        ete = ete_yx,
+        pval = p_yx,
+        signif = get_significance(p_yx)
+      )
+    )
+  }
+}
+
+all_ete_results$direction <- factor(
+  all_ete_results$direction,
+  levels = c("precip → discharge", "discharge → precip")
+)
+
+# Preview results
+print(head(all_ete_results))
+
+```
+
+Save them
+```{r}
+# Save the results to two types of files
+saveRDS(all_ete_results, "ETE_results_precip_to_discharge.rds")
+
+write.csv(all_ete_results, "ETE_results_precip_to_discharge.csv", row.names = FALSE)
+
+```
+
+Load them
+```{r}
+# Load RDS
+all_ete_results <- readRDS("ETE_results_precip_to_discharge.rds")
+
+# Or load CSV
+all_ete_results <- read.csv("ETE_results_precip_to_discharge.csv")
+
+```
+
+
+```{r}
+all_ete_results <- all_ete_results %>%
+  mutate(
+    direction = recode(
+      direction,
+      "precip → discharge" = "TE(P → Q)",
+      "discharge → precip" = "TE(PET → Q)"
+    )
+  )
+```
+
+
+Visualize the results
+```{r}
+
+ggplot(all_ete_results, aes(x = quantile_set, y = ete, fill = direction)) +
+  geom_bar(stat = "identity", position = position_dodge(width = 0.8)) +
+  geom_text(aes(label = signif, y = ete + 0.002),
+            position = position_dodge(width = 0.8), size = 3, vjust = 0) +
+  facet_wrap(~ gauge_id, scales = "free_y", ncol = 3) +
+  labs(
+    title = "TE(PET->Q) and TE(P->Q) per Catchment and Quantile Set",
+    x = "Quantile Cutoff Sets",
+    y = "Transfer Entropy"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    legend.position = "bottom"
+  )
+
+```
+
+How much do the computations vary depending on the quantile scheme?
+```{r}
+ete_variability <- all_ete_results %>%
+  group_by(gauge_id, direction) %>%
+  summarise(
+    mean_ete = mean(ete, na.rm = TRUE),
+    sd_ete = sd(ete, na.rm = TRUE),
+    cv_ete = sd_ete / abs(mean_ete)
+  )
+
+```
+
+```{r}
+one_id <- unique(all_ete_results$gauge_id)[1]
+
+all_ete_results %>%
+  filter(gauge_id == one_id, direction == "precip → discharge") %>%
+  arrange(quantile_set)
+
+```
+
+```{r}
+all_ete_results %>%
+  filter(gauge_id == one_id, direction == "precip → discharge") %>%
+  summarise(
+    ete_values = list(ete),
+    mean_ete = mean(ete, na.rm = TRUE),
+    sd_ete   = sd(ete, na.rm = TRUE)
+  )
+
+```
+```{r}
+quantile_order <- c(
+  "5-95%",
+  "Terciles",
+  "Quartiles",
+  "Quintiles",
+  "Septiles",
+  "Deciles",
+  "20 bins"
+)
+
+all_ete_results <- all_ete_results %>%
+  mutate(
+    quantile_set = factor(quantile_set, levels = quantile_order)
+  )
+
+```
+
+Show the significance
+```{r}
+all_ete_results <- all_ete_results %>%
+  mutate(
+    signif_f = factor(
+      signif,
+      levels = c("", ".", "*", "**", "***"),
+      labels = c("ns", "p < 0.1", "p < 0.05", "p < 0.01", "p < 0.001")
+    )
+  )
+
+```
+
+
+```{r}
+unique(all_ete_results$direction)
+table(all_ete_results$direction, useNA = "ifany")
+```
+
+```{r}
+all_ete_results <- all_ete_results %>%
+  mutate(direction = droplevels(factor(direction)))
+```
+
+
+```{r}
+labels_df <- data.frame(
+  direction = c("TE(P → Q)", "TE(PET → Q)"),
+  quantile_set = -Inf,
+  ete = Inf,
+  label = c("a) P->Q", "b) PET->Q")
+)
+```
+
+
+```{r}
+te_signif <- ggplot(all_ete_results,
+       aes(x = quantile_set, y = ete,
+           group = gauge_id,
+           shape = signif_f)) +
+  
+  geom_hline(yintercept = 0, linetype = "dashed", color = "grey50") +
+  geom_line(alpha = 0.4) +
+  geom_point(size = 2) +
+  
+  geom_text(
+    data = labels_df,
+    aes(x = quantile_set, y = ete, label = label),
+    inherit.aes = FALSE,
+    hjust = -0.2, vjust = 1.2,
+    fontface = "bold",
+    size = 5
+  ) +
+  
+  facet_wrap(~ direction, scales = "free_y") +
+  
+  theme_minimal() +
+  theme(
+    strip.text = element_blank(),
+    strip.background = element_blank(),
+    panel.spacing = unit(1.2, "lines"),
+    axis.text.x = element_text(angle = 90, vjust = 0.5, hjust = 1),
+    legend.position = "bottom"
+  ) +
+  
+  labs(
+    x = "Quantile discretization",
+    y = "TE",
+    shape = "Significance"
+  )
+
+te_signif
+```
+
+```{r}
+ggsave(
+  filename = "figures/ete_quantile_plot.pdf",
+  plot = te_signif,
+  width = 10,
+  height = 6
+)
+```
+
+
+For bins bigger than 10, the computation of TE is not reliable in all of the catchments.
+
+
+Try to decide a good binning based just on the data. First the zeros
+
+```{r}
+
+# Extreme catchment data
+extreme_precip <- filtered_timeseries$precipitation
+extreme_pet <- filtered_timeseries$pet
+extreme_discharge <- filtered_timeseries$discharge_spec
+
+# Function to summarize zeros and positives
+summarize_zeros <- function(x, name) {
+  n_total <- length(x)
+  n_zero <- sum(x == 0, na.rm = TRUE)
+  n_pos <- sum(x > 0, na.rm = TRUE)
+  pct_zero <- n_zero / n_total * 100
+  cat(name, ":\n")
+  cat("  Total observations:", n_total, "\n")
+  cat("  Zeros:", n_zero, "(", round(pct_zero, 2), "% )\n")
+  cat("  Positive values:", n_pos, "\n\n")
+}
+
+# Summaries
+summarize_zeros(extreme_precip, "Precipitation")
+summarize_zeros(extreme_pet, "PET")
+summarize_zeros(extreme_discharge, "Discharge")
+
+```
+So, for P the first bin should be around 32%, for PET around 4% and for Q, the first bin should be around 5-6%
+
+What about high extremes?
+Once catchment as a test, first for P
+```{r}
+# Select one catchment
+test_catchment_id <- extreme_ids[1] 
+catch_data <- filtered_timeseries %>%
+  filter(gauge_id == test_catchment_id) %>%
+  arrange(date)
+
+x <- catch_data$precipitation
+y <- catch_data$discharge_spec
+
+# Candidate high-percentiles for extremes
+high_percentiles <- list(
+  c(33, 66, 90),
+  c(33, 66, 92.5),
+  c(33, 66, 95),
+  c(33, 66, 97.5),
+  c(33, 66, 99)
+)
+
+get_significance <- function(p) {
+  if (is.na(p)) return("")
+  if (p < 0.001) return("***")
+  if (p < 0.01) return("**")
+  if (p < 0.05) return("*")
+  if (p < 0.1) return(".")
+  return("")
+}
+
+# Compute TE for each candidate quantile
+ete_results <- lapply(high_percentiles, function(qs) {
+  qs_filtered <- qs[qs > 0 & qs < 100]
+  
+  te_res <- tryCatch({
+    transfer_entropy(
+      x, y,
+      lx = 1, ly = 1,
+      entropy = "Shannon",
+      type = "quantiles",
+      quantiles = qs_filtered,
+      nboot = 100,
+      quiet = TRUE
+    )
+  }, error = function(e) return(NULL))
+  
+  if(is.null(te_res)) return(NULL)
+  
+  data.frame(
+    quantiles = paste(qs, collapse = ", "),
+    ete_XtoY = te_res$coef["X->Y", "ete"],
+    pval_XtoY = te_res$coef["X->Y", "p-value"],
+    signif_XtoY = get_significance(te_res$coef["X->Y", "p-value"]),
+    ete_YtoX = te_res$coef["Y->X", "ete"],
+    pval_YtoX = te_res$coef["Y->X", "p-value"],
+    signif_YtoX = get_significance(te_res$coef["Y->X", "p-value"]),
+    stringsAsFactors = FALSE
+  )
+})
+
+# Combine results into a table
+ete_results <- bind_rows(ete_results)
+
+# Preview 
+print(ete_results)
+
+```
+
+For all extreme catchments
+```{r}
+
+# Parameters
+percentiles_to_test <- c(90, 92.5, 95, 97.5, 99)
+nboot <- 100
+extreme_ids <- unique(filtered_timeseries$gauge_id)
+
+# Function to compute ETE for a given catchment and top-percentile cutoff
+compute_ete_percentiles <- function(cid, percentiles) {
+  df_catch <- filtered_timeseries %>% filter(gauge_id == cid)
+  x <- df_catch$precipitation
+  y <- df_catch$discharge_spec
+  
+  results <- lapply(percentiles, function(p_top) {
+    qs <- c(33, 66, p_top)  
+    qs <- sort(qs)           
+    te_res <- tryCatch({
+      te <- transfer_entropy(
+        x, y,
+        lx = 1, ly = 1,
+        entropy = "Shannon",
+        type = "quantiles",
+        quantiles = qs,
+        nboot = nboot,
+        quiet = TRUE
+      )
+      data.frame(
+        gauge_id = cid,
+        quantiles = paste(qs, collapse = ", "),
+        ete_XtoY = te$coef["X->Y","ete"],
+        pval_XtoY = te$coef["X->Y","p-value"],
+        signif_XtoY = case_when(
+          te$coef["X->Y","p-value"] < 0.001 ~ "***",
+          te$coef["X->Y","p-value"] < 0.01  ~ "**",
+          te$coef["X->Y","p-value"] < 0.05  ~ "*",
+          te$coef["X->Y","p-value"] < 0.1   ~ ".",
+          TRUE ~ ""
+        ),
+        ete_YtoX = te$coef["Y->X","ete"],
+        pval_YtoX = te$coef["Y->X","p-value"],
+        signif_YtoX = case_when(
+          te$coef["Y->X","p-value"] < 0.001 ~ "***",
+          te$coef["Y->X","p-value"] < 0.01  ~ "**",
+          te$coef["Y->X","p-value"] < 0.05  ~ "*",
+          te$coef["Y->X","p-value"] < 0.1   ~ ".",
+          TRUE ~ ""
+        )
+      )
+    }, error = function(e) NULL)
+    
+    return(te_res)
+  })
+  
+  bind_rows(results)
+}
+
+# Loop over all extreme catchments with progress bar
+all_catchments_ete <- pblapply(extreme_ids, function(cid) {
+  cat("Processing catchment:", cid, "\n")
+  compute_ete_percentiles(cid, percentiles_to_test)
+})
+
+# Combine results
+all_catchments_ete <- bind_rows(all_catchments_ete)
+
+# Quick check
+head(all_catchments_ete)
+
+```
+
+Sensitivity analysis for TE vs Quantile cutoffs
+```{r}
+
+# Stability metric (CV across quantile sets) 
+ete_stability <- all_catchments_ete %>%
+  group_by(gauge_id) %>%
+  summarise(
+    mean_ete = mean(ete_XtoY, na.rm = TRUE),
+    sd_ete = sd(ete_XtoY, na.rm = TRUE),
+    cv_ete = sd_ete / abs(mean_ete)
+  )
+
+cat("\n--- ETE Stability (Coefficient of Variation across thresholds) ---\n")
+summary(ete_stability$cv_ete)
+
+
+# Correlation between TE values across percentile cutoffs
+ete_matrix <- all_catchments_ete %>%
+  select(gauge_id, quantiles, ete_XtoY) %>%
+  pivot_wider(names_from = quantiles, values_from = ete_XtoY)
+
+cor_matrix <- cor(ete_matrix[,-1], use = "pairwise.complete.obs")
+cat("\n--- Correlation between ETEs across quantile thresholds ---\n")
+print(round(cor_matrix, 2))
+
+
+# Fraction of significant relationships (P → Q)
+sig_summary <- all_catchments_ete %>%
+  mutate(sig_binary = ifelse(pval_XtoY < 0.05, 1, 0)) %>%
+  group_by(quantiles) %>%
+  summarise(
+    n_sig = sum(sig_binary),
+    frac_sig = mean(sig_binary)
+  )
+
+cat("\n--- Fraction of significant P → Q cases ---\n")
+print(sig_summary)
+
+
+# Directional dominance consistency
+dominance_summary <- all_catchments_ete %>%
+  group_by(quantiles) %>%
+  summarise(
+    frac_PtoQ_dominant = mean(ete_XtoY > ete_YtoX, na.rm = TRUE)
+  )
+
+cat("\n--- Fraction of catchments where P → Q dominates ---\n")
+print(dominance_summary)
+
+
+# Summary plot: Mean ETE ± SD across thresholds
+ete_summary <- all_catchments_ete %>%
+  group_by(quantiles) %>%
+  summarise(
+    mean_ete = mean(ete_XtoY, na.rm = TRUE),
+    sd_ete = sd(ete_XtoY, na.rm = TRUE),
+    mean_pval = mean(pval_XtoY, na.rm = TRUE)
+  )
+
+ggplot(ete_summary, aes(x = quantiles, y = mean_ete, group = 1)) +
+  geom_point(size = 3, color = "steelblue") +
+  geom_line(color = "steelblue") +
+  geom_errorbar(aes(ymin = mean_ete - sd_ete, ymax = mean_ete + sd_ete),
+                width = 0.15, color = "grey50") +
+  labs(
+    title = "ETE Stability Across Extreme Quantile Thresholds (P → Q)",
+    subtitle = "Mean ± SD of ETE across all extreme catchments",
+    x = "Quantile thresholds (low, mid, top percentile)",
+    y = "Mean ETE (P → Q)"
+  ) +
+  theme_minimal(base_size = 13) +
+  theme(
+    plot.title = element_text(face = "bold"),
+    axis.text.x = element_text(angle = 30, hjust = 1)
+  )
+
+
+# Combine results in one summary list
+stability_results <- list(
+  ete_stability = ete_stability,
+  cor_matrix = cor_matrix,
+  sig_summary = sig_summary,
+  dominance_summary = dominance_summary,
+  ete_summary = ete_summary
+)
+
+```
+
+The results are very stable. 95% is an acceptable threshold.
+
+Let's check with PET
+```{r}
+
+# Select extreme catchments
+extreme_ids <- unique(filtered_timeseries$gauge_id)
+
+# Define candidate upper quantiles for PET
+upper_quantiles <- c(90, 92.5, 95, 97.5, 99)  
+
+# Function to compute ETE for a given catchment and upper quantile
+compute_ete_pet <- function(cid, upper_q) {
+  df <- filtered_timeseries %>% filter(gauge_id == cid) %>% arrange(date)
+  x <- df$pet
+  y <- df$discharge_spec
+  
+  if(length(x) < 10 | length(y) < 10) return(NULL)
+  
+  qs <- c(33, 66, upper_q)
+  
+  te_result <- tryCatch({
+    transfer_entropy(
+      x, y,
+      lx = 1, ly = 1,
+      entropy = "Shannon",
+      type = "quantiles",
+      quantiles = qs,
+      nboot = 100,
+      quiet = TRUE
+    )
+  }, error = function(e) return(NULL))
+  
+  if(is.null(te_result)) return(NULL)
+  
+  data.frame(
+    gauge_id = cid,
+    upper_quantile = upper_q,
+    ete_XtoY = te_result$coef["X->Y", "ete"],
+    pval_XtoY = te_result$coef["X->Y", "p-value"],
+    signif_XtoY = case_when(
+      te_result$coef["X->Y","p-value"] < 0.001 ~ "***",
+      te_result$coef["X->Y","p-value"] < 0.01 ~ "**",
+      te_result$coef["X->Y","p-value"] < 0.05 ~ "*",
+      te_result$coef["X->Y","p-value"] < 0.1 ~ ".",
+      TRUE ~ ""
+    ),
+    ete_YtoX = te_result$coef["Y->X", "ete"],
+    pval_YtoX = te_result$coef["Y->X", "p-value"],
+    signif_YtoX = case_when(
+      te_result$coef["Y->X","p-value"] < 0.001 ~ "***",
+      te_result$coef["Y->X","p-value"] < 0.01 ~ "**",
+      te_result$coef["Y->X","p-value"] < 0.05 ~ "*",
+      te_result$coef["Y->X","p-value"] < 0.1 ~ ".",
+      TRUE ~ ""
+    ),
+    stringsAsFactors = FALSE
+  )
+}
+
+# Run for all extreme catchments and upper quantiles
+results_pet <- pblapply(extreme_ids, function(cid) {
+  do.call(rbind, lapply(upper_quantiles, function(uq) compute_ete_pet(cid, uq)))
+})
+
+# Combine into a single data frame
+results_pet <- bind_rows(results_pet)
+
+# Quick preview
+head(results_pet)
+
+```
+
+```{r}
+
+summary_pet <- results_pet %>%
+  group_by(upper_quantile) %>%
+  summarise(
+    mean_ete = mean(ete_XtoY, na.rm = TRUE),
+    sd_ete   = sd(ete_XtoY, na.rm = TRUE),
+    cv_ete   = sd_ete / mean_ete,
+    frac_signif = mean(pval_XtoY < 0.05, na.rm = TRUE),
+    frac_dominant = mean(ete_XtoY > ete_YtoX, na.rm = TRUE)
+  )
+
+print(summary_pet)
+
+pet_wide <- results_pet %>%
+  select(gauge_id, upper_quantile, ete_XtoY) %>%
+  pivot_wider(names_from = upper_quantile, values_from = ete_XtoY)
+
+cor_matrix_pet <- cor(pet_wide %>% select(-gauge_id), use = "pairwise.complete.obs")
+print(round(cor_matrix_pet, 2))
+
+ggplot(summary_pet, aes(x = factor(upper_quantile), y = mean_ete)) +
+  geom_point(size = 3, color = "darkred") +
+  geom_errorbar(aes(ymin = mean_ete - sd_ete, ymax = mean_ete + sd_ete),
+                width = 0.15, color = "gray40") +
+  geom_line(aes(group = 1), color = "darkred", linetype = "dashed") +
+  labs(
+    title = "PET → Q Transfer Entropy Stability Across Quantile Thresholds",
+    x = "Upper Quantile (High Threshold)",
+    y = "Mean ETE (X→Y)"
+  ) +
+  theme_minimal(base_size = 14)
+
+```
+
+The results are also very stable. We can safely choose 95% for PET as well.
+
+Save both results
+```{r}
+# Save the computed TE results
+saveRDS(all_catchments_ete, "all_catchments_ete_percentiles_P.RDS") 
+write.csv(all_catchments_ete, "all_catchments_ete_percentiles_P.csv", row.names = FALSE)
+
+saveRDS(results_pet, "all_catchments_ete_percentiles_PET.RDS")
+write.csv(results_pet, "all_catchments_ete_percentiles_PET.csv", row.names = FALSE)
+
+```
+
+We know have a percentile value for the zeros and the extreme cases. We need to define the best binning for the intermediate cases.
+
+Adaptive binning- 1 catchment as an example
+```{r}
+
+adaptive_precip_bins <- function(x,
+                                 tail_prob = 0.95,
+                                 min_bins = 3,
+                                 max_bins = 12,
+                                 min_obs = 50,
+                                 plot = TRUE) {
+  x <- x[!is.na(x)]
+  zeros <- sum(x == 0)
+  pos_x <- x[x > 0]
+
+  if (length(pos_x) < min_obs) {
+    warning("Not enough positive precipitation values.")
+    return(NULL)
+  }
+
+  # Separate tail (top 5%)
+  tail_threshold <- quantile(pos_x, probs = tail_prob, na.rm = TRUE)
+  tail_vals <- pos_x[pos_x > tail_threshold]
+  body_vals <- pos_x[pos_x <= tail_threshold]
+
+  # Adaptive binning
+  candidate_bins <- list()
+  for (n_bins in min_bins:max_bins) {
+    q_vals <- unique(quantile(body_vals, probs = seq(0, 1, length.out = n_bins + 1), na.rm = TRUE))
+    if (length(q_vals) <= 2) next
+    bin_counts <- table(cut(body_vals, breaks = q_vals, include.lowest = TRUE))
+    if (all(bin_counts >= min_obs)) {
+      candidate_bins[[as.character(n_bins)]] <- q_vals
+    }
+  }
+
+  if (length(candidate_bins) == 0) {
+    warning("No feasible binning found for the body. Relaxing constraints...")
+    q_vals <- unique(quantile(body_vals, probs = seq(0, 1, length.out = 4), na.rm = TRUE))
+  } else {
+    chosen_n <- round(median(as.numeric(names(candidate_bins))))
+    q_vals <- candidate_bins[[as.character(chosen_n)]]
+  }
+
+  # Combine with tail
+  cutoffs <- sort(unique(c(0, q_vals[-1], tail_threshold, max(pos_x))))
+  cutoffs <- cutoffs[cutoffs > 0]
+
+  # merge small/empty bins
+  repeat {
+    bins <- cut(pos_x, breaks = cutoffs, include.lowest = TRUE)
+    bin_counts <- as.numeric(table(bins))
+    if (all(bin_counts > 0)) break
+    bad_bins <- which(bin_counts == 0)
+    if (length(bad_bins) == 0) break
+    # remove redundant cutoffs
+    cutoffs <- cutoffs[-(bad_bins + 1)]
+  }
+
+  # Final check
+  bins <- cut(pos_x, breaks = cutoffs, include.lowest = TRUE)
+  bin_counts <- table(bins)
+
+  message("\n--- Adaptive Precipitation Binning ---")
+  message("Zeros: ", zeros)
+  message("Positive obs: ", length(pos_x))
+  message("Tail prob: ", tail_prob)
+  message("Chosen cutoffs: ", paste(round(cutoffs, 2), collapse = ", "))
+  message("Bin counts: ", paste(bin_counts, collapse = ", "))
+
+  if (plot) {
+    df <- data.frame(precip = pos_x)
+    ggplot(df, aes(x = precip)) +
+      geom_histogram(bins = 60, fill = "steelblue", alpha = 0.6) +
+      geom_vline(xintercept = cutoffs, linetype = "dashed", color = "red") +
+      scale_x_continuous(trans = "log1p") +
+      labs(title = "Adaptive Precipitation Binning (no empty bins)",
+           x = "Precipitation (mm/day, log scale)",
+           y = "Count") +
+      theme_minimal()
+  }
+
+  return(list(cutoffs = cutoffs, bin_counts = bin_counts))
+}
+
+# Example usage on one catchment
+test_catchment_id <- unique(filtered_timeseries$gauge_id)[1]
+test_data <- filtered_timeseries %>% filter(gauge_id == test_catchment_id)
+
+res <- adaptive_precip_bins(
+  test_data$precipitation,
+  tail_prob = 0.95, 
+  min_bins = 3,
+  max_bins = 8,
+  min_obs = 1000,
+  plot = TRUE
+)
+
+```
+
+For all 'extreme' catchments
+```{r}
+
+# Adaptive binning function
+
+adaptive_bins <- function(x,
+                          tail_prob = 0.95,
+                          min_bins = 3,
+                          max_bins = 10,
+                          min_obs = 50,
+                          plot = FALSE,
+                          var_name = "variable") {
+  
+  x <- x[!is.na(x)]
+  zeros <- sum(x == 0)
+  pos_x <- x[x > 0]
+  
+  if (length(pos_x) < min_obs) {
+    warning("Not enough positive values for ", var_name)
+    return(NULL)
+  }
+  
+  # Separate tail
+  tail_threshold <- quantile(pos_x, probs = tail_prob, na.rm = TRUE)
+  body_vals <- pos_x[pos_x <= tail_threshold]
+  
+  # Adaptive binning for body
+  candidate_bins <- list()
+  for (n_bins in min_bins:max_bins) {
+    q_vals <- unique(quantile(body_vals, probs = seq(0, 1, length.out = n_bins + 1), na.rm = TRUE))
+    if (length(q_vals) <= 2) next
+    bin_counts <- table(cut(body_vals, breaks = q_vals, include.lowest = TRUE))
+    if (all(bin_counts >= min_obs)) candidate_bins[[as.character(n_bins)]] <- q_vals
+  }
+  
+  if (length(candidate_bins) == 0) {
+    q_vals <- unique(quantile(body_vals, probs = seq(0, 1, length.out = min_bins + 1), na.rm = TRUE))
+  } else {
+    chosen_n <- round(median(as.numeric(names(candidate_bins))))
+    q_vals <- candidate_bins[[as.character(chosen_n)]]
+  }
+  
+  # Combine body + tail
+  cutoffs <- sort(unique(c(0, q_vals[-1], tail_threshold, max(pos_x))))
+  cutoffs <- cutoffs[cutoffs > 0]
+  
+  # Merge empty bins
+  repeat {
+    bins <- cut(pos_x, breaks = cutoffs, include.lowest = TRUE)
+    bin_counts <- as.numeric(table(bins))
+    if (all(bin_counts > 0)) break
+    bad_bins <- which(bin_counts == 0)
+    if (length(bad_bins) == 0) break
+    cutoffs <- cutoffs[-(bad_bins + 1)]
+  }
+  
+  return(list(cutoffs = cutoffs, bin_counts = bin_counts))
+}
+
+# Compute adaptive bins for all extreme catchments
+
+extreme_ids <- unique(filtered_timeseries$gauge_id)
+cutoffs_list <- list(P = list(), PET = list(), Q = list())
+
+for (cid in extreme_ids) {
+  df_catch <- filtered_timeseries %>% filter(gauge_id == cid)
+  
+  # Precipitation
+  resP <- adaptive_bins(df_catch$precipitation, var_name = "Precipitation", plot = FALSE)
+  if (!is.null(resP)) cutoffs_list$P[[cid]] <- resP$cutoffs
+  
+  # PET
+  resPET <- adaptive_bins(df_catch$pet, var_name = "PET", plot = FALSE)
+  if (!is.null(resPET)) cutoffs_list$PET[[cid]] <- resPET$cutoffs
+  
+  # Discharge
+  resQ <- adaptive_bins(df_catch$discharge_spec, var_name = "Discharge", plot = FALSE)
+  if (!is.null(resQ)) cutoffs_list$Q[[cid]] <- resQ$cutoffs
+  
+  cat("✓ Catchment", cid, "processed\n")
+}
+
+# Compute consensus cutoffs per variable
+
+consensus_cutoffs <- list()
+for (var in names(cutoffs_list)) {
+  # Pad with NA to make matrix
+  max_len <- max(sapply(cutoffs_list[[var]], length))
+  mat <- t(sapply(cutoffs_list[[var]], function(x) c(x, rep(NA, max_len - length(x)))))
+  consensus_cutoffs[[var]] <- sort(unique(apply(mat, 2, median, na.rm = TRUE)))
+}
+
+cat("\nConsensus cutoffs per variable:\n")
+print(consensus_cutoffs)
+
+
+```
+
+The algorithm suggests 8 bins. Now we can generalize for all extreme catchments and combine Q, zeros and extremes thresholds.
+
+
+For P and Q
+
+```{r}
+adjust_bins_with_zeros_and_tail <- function(consensus_bins, zero_percent = 31.6, tail_percent = 95, all_values) {
+  
+  # Compute ECDF of full distribution
+  ecdf_all <- ecdf(all_values)
+  
+  # Map consensus bins to percentiles
+  mid_perc <- ecdf_all(consensus_bins) * 100
+  
+  # Scale mid_perc to fit between zero_percent and tail_percent
+  mid_perc_scaled <- zero_percent + (mid_perc - min(mid_perc)) / (max(mid_perc) - min(mid_perc)) * (tail_percent - zero_percent)
+  
+  # Construct final percentiles
+  final_percentiles <- c(zero_percent, mid_perc_scaled, tail_percent)
+  
+  final_values <- quantile(all_values, probs = final_percentiles / 100, na.rm = TRUE)
+  
+  return(list(percentiles = final_percentiles, values = final_values))
+}
+
+# Example usage:
+all_values <- c(filtered_timeseries$precipitation, filtered_timeseries$discharge_spec)
+consensus_bins <- joint_cutoffs  
+
+adjusted_bins <- adjust_bins_with_zeros_and_tail(
+  consensus_bins = consensus_bins,
+  zero_percent = 31.6,
+  tail_percent = 95,
+  all_values = all_values
+)
+
+cat("Adjusted percentiles:", round(adjusted_bins$percentiles,2), "\n")
+cat("Adjusted numeric values:", round(adjusted_bins$values,3), "\n")
+
+```
+
+Same thing with PET
+```{r}
+all_values_pet <- c(filtered_timeseries$pet, filtered_timeseries$discharge_spec)
+
+adjusted_bins_pet <- adjust_bins_with_zeros_and_tail(
+  consensus_bins = joint_cutoffs, 
+  zero_percent = 5.5,
+  tail_percent = 95,
+  all_values = all_values_pet
+)
+
+cat("Adjusted percentiles (PET & Q):", round(adjusted_bins_pet$percentiles,2), "\n")
+cat("Adjusted numeric values (PET & Q):", round(adjusted_bins_pet$values,3), "\n")
+
+```
+
+We now have the best percentiles division for the computations. Save the results
+```{r}
+# Prepare adjusted bins 
+# P + Q
+adjusted_PQ_percentiles <- unique(round(adjusted_bins$percentiles, 2))
+adjusted_PQ_values      <- unique(round(adjusted_bins$values, 3))
+
+# PET + Q
+adjusted_PETQ_percentiles <- unique(round(adjusted_bins_pet$percentiles, 2))
+adjusted_PETQ_values      <- unique(round(adjusted_bins_pet$values, 3))
+
+# Save to file
+saveRDS(
+  list(
+    percentiles_PQ = adjusted_PQ_percentiles,
+    values_PQ = adjusted_PQ_values,
+    percentiles_PETQ = adjusted_PETQ_percentiles,
+    values_PETQ = adjusted_PETQ_values
+  ),
+  file = "adjusted_bins_extreme_catchments.rds"
+)
+
+# sanity check
+cat("Adjusted percentiles P+Q:", adjusted_PQ_percentiles, "\n")
+cat("Adjusted numeric values P+Q:", adjusted_PQ_values, "\n")
+cat("Adjusted percentiles PET+Q:", adjusted_PETQ_percentiles, "\n")
+cat("Adjusted numeric values PET+Q:", adjusted_PETQ_values, "\n")
+
+```
+
+Load and display the values
+```{r}
+adjusted_bins_loaded <- readRDS("adjusted_bins_extreme_catchments.rds")
+```
+
+```{r}
+str(adjusted_bins_loaded)
+```
+
+```{r}
+adjusted_PQ_percentiles   <- adjusted_bins_loaded$percentiles_PQ
+adjusted_PQ_values        <- adjusted_bins_loaded$values_PQ
+
+adjusted_PETQ_percentiles <- adjusted_bins_loaded$percentiles_PETQ
+adjusted_PETQ_values      <- adjusted_bins_loaded$values_PETQ
+```
+
+```{r}
+cat("P+Q percentiles:\n")
+print(adjusted_PQ_percentiles)
+
+cat("\nP+Q values:\n")
+print(adjusted_PQ_values)
+
+cat("\nPET+Q percentiles:\n")
+print(adjusted_PETQ_percentiles)
+
+cat("\nPET+Q values:\n")
+print(adjusted_PETQ_values)
+```
+
+These are the values that will be used for binning in the whole work.

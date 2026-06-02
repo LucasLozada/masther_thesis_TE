@@ -1,0 +1,621 @@
+---
+title: "TE computation in Benchmark models"
+output: html_notebook
+---
+
+Libraries
+```{r}
+library(tidyverse)
+library(scales)
+library(purrr)
+library(stringr)
+library(readr)
+library(dplyr)
+library(readr)
+library(tibble)
+library(RTransferEntropy)
+library(tidyr)
+library(pbapply) 
+
+library(ggplot2)
+library(rnaturalearth)
+library(rnaturalearthdata)
+library(viridis)
+
+```
+
+
+Read topographic data
+```{r}
+# Define data directory
+data_dir <- "C:/.../8344e4f3-d2ea-44f5-8afa-86d2987543a9/data"
+
+# Load topographic attributes
+topo_data <- read_csv(file.path(data_dir, "CAMELS_GB_topographic_attributes.csv"),
+                      show_col_types = FALSE) %>%
+  filter(!gauge_id %in% c(18011, 26006))
+
+# Quick look
+glimpse(topo_data)
+
+```
+
+Load time series and exclude unwanted
+```{r}
+
+# Define directories
+data_dir <- "C:/.../8344e4f3-d2ea-44f5-8afa-86d2987543a9/data"
+timeseries_folder <- file.path(data_dir, "timeseries")
+
+# Helper function to load one catchment time series with gauge_id
+load_catchment_timeseries <- function(file_path) {
+  read_csv(file_path, show_col_types = FALSE) %>%
+    mutate(gauge_id = as.numeric(str_extract(basename(file_path), "(?<=timeseries_)\\d+(?=_)")))
+}
+
+# Load all catchments (excluding unwanted) 
+all_timeseries <- list.files(timeseries_folder, pattern = "\\.csv$", full.names = TRUE) %>%
+  map_dfr(load_catchment_timeseries) %>%
+  filter(!gauge_id %in% c(18011, 26006))
+
+glimpse(all_timeseries)
+
+```
+
+Filter time period: 1988-01-01 to 2008-12-31
+```{r}
+all_timeseries_sub <- all_timeseries %>%
+  filter(date >= as.Date("1988-01-01") & date <= as.Date("2008-12-31"))
+
+# Check new date range
+range(all_timeseries_sub$date, na.rm = TRUE)
+
+# Count rows per catchment
+all_timeseries_sub %>%
+  group_by(gauge_id) %>%
+  summarise(
+    start_date = min(date, na.rm = TRUE),
+    end_date   = max(date, na.rm = TRUE),
+    n_days     = n()
+  )
+
+```
+
+Check the files with the simulated output Q per catchment
+```{r}
+# Define simQ directory 
+simq_dir <- "C:/.../3ma509dlakcf720aw8x82aq4tm/Timeseries_SimQ_Best"
+
+# List all files
+simq_files <- list.files(simq_dir, pattern = "_Best_Qsim\\.txt$", full.names = TRUE)
+
+# Extract gauge IDs from filenames
+simq_ids <- simq_files %>%
+  basename() %>%
+  str_extract("^[0-9]+") %>%
+  as.numeric()
+
+# Which observed IDs are available in simulations? 
+obs_ids <- unique(all_timeseries_sub$gauge_id)
+shared_ids_simq <- intersect(obs_ids, simq_ids)
+
+length(shared_ids_simq)   # how many catchments overlap
+head(shared_ids_simq)     # peek at a few IDs
+
+```
+
+Filter dataset down to only shared catchments
+```{r}
+# Filter observed time series to only shared IDs
+all_timeseries_obs <- all_timeseries_sub %>%
+  filter(gauge_id %in% shared_ids_simq)
+
+# Quick check
+all_timeseries_obs %>%
+  group_by(gauge_id) %>%
+  summarise(
+    start_date = min(date, na.rm = TRUE),
+    end_date   = max(date, na.rm = TRUE),
+    n_days     = n()
+  ) %>%
+  arrange(gauge_id) %>%
+  head()
+
+```
+
+take a glimpse
+```{r}
+# Quick glimpse of the filtered observed time series
+glimpse(all_timeseries_obs)
+
+# Look at the first few rows
+head(all_timeseries_obs)
+
+```
+
+Read file with best simulated Q
+```{r}
+
+# Path to the first catchment file
+first_file <- "C:/.../3ma509dlakcf720aw8x82aq4tm/Timeseries_SimQ_Best/1001_Best_Qsim.txt"
+
+# Read the file, skipping the metadata
+simq_first <- read_csv(first_file, skip = 3)
+
+# Quick look
+glimpse(simq_first)
+head(simq_first)
+
+```
+
+Merge observed precipitation and pet with simulated Q (4 models)
+```{r}
+# Define directories
+simq_dir <- "C:/.../3ma509dlakcf720aw8x82aq4tm/Timeseries_SimQ_Best"
+
+# List simQ files for shared catchments
+simq_files <- list.files(simq_dir, pattern = "_Best_Qsim\\.txt$", full.names = TRUE)
+simq_ids <- basename(simq_files) %>% str_extract("^[0-9]+") %>% as.numeric()
+shared_ids_simq <- intersect(unique(all_timeseries_obs$gauge_id), simq_ids)
+simq_files <- simq_files[simq_ids %in% shared_ids_simq]
+
+# Function to load one simQ file
+load_simQ_all_models <- function(file_path) {
+  gauge_id <- as.numeric(str_extract(basename(file_path), "^[0-9]+"))
+  
+  read_csv(file_path, skip = 3, show_col_types = FALSE) %>%
+    mutate(
+      gauge_id = gauge_id,
+      date = as.Date(paste(YYYY, MM, DD, sep = "-"))
+    ) %>%
+    select(date, gauge_id, SimQ_TOPMODEL, SimQ_ARNOVIC, SimQ_PRMS, SimQ_SACRAMENTO)
+}
+
+# Load all simQ files
+simq_data <- map_dfr(simq_files, load_simQ_all_models)
+
+# Merge with observed precipitation, PET, and temperature
+merged_data <- all_timeseries_obs %>%
+  select(date, gauge_id, precipitation, pet, temperature) %>%
+  left_join(simq_data, by = c("gauge_id", "date"))
+
+# Quick check
+glimpse(merged_data)
+head(merged_data)
+
+```
+
+Compute TE from observed P and PET to simulated Q
+
+One catchment and one model as a test
+```{r}
+# Safe wrapper 
+safe_calc_ete <- purrr::safely(calc_ete)
+
+# Quintiles scheme
+quantiles_scheme = c(31.6, 46, 55, 66.67, 76, 88, 95)
+
+# Worker function for one catchment and one simulated Q
+compute_ete_one_catchment <- function(df_one, var_input = "precipitation", var_output = "SimQ_TOPMODEL", shuffles = 100) {
+  g <- unique(df_one$gauge_id)[1]
+  
+  df_clean <- df_one %>%
+    transmute(
+      x = as.numeric(.data[[var_input]]),
+      y = as.numeric(.data[[var_output]])
+    ) %>%
+    filter(is.finite(x), is.finite(y)) %>%
+    drop_na()
+  
+  if (nrow(df_clean) < 50) {
+    return(tibble(
+      gauge_id = g,
+      variable_input = var_input,
+      variable_output = var_output,
+      ETE = NA_real_
+    ))
+  }
+  
+  res <- safe_calc_ete(
+    x = df_clean$x,
+    y = df_clean$y,
+    lx = 1,
+    ly = 1,
+    entropy = "Shannon",
+    type = "quantiles",
+    quantiles = quintiles_scheme,
+    shuffles = shuffles
+  )
+  
+  tibble(
+    gauge_id = g,
+    variable_input = var_input,
+    variable_output = var_output,
+    ETE = res$result %||% NA_real_
+  )
+}
+
+# Test on one catchment
+one_catchment <- merged_data %>% filter(gauge_id == shared_ids_simq[1])
+
+# Example: P -> SimQ_TOPMODEL
+test_ete <- compute_ete_one_catchment(one_catchment, var_input = "precipitation", var_output = "SimQ_TOPMODEL")
+test_ete
+
+```
+
+2 input variables, all 4 models, 1 catchment as test
+```{r}
+# Define inputs and outputs
+input_vars  <- c("precipitation", "pet")
+output_vars <- c("SimQ_TOPMODEL", "SimQ_ARNOVIC", "SimQ_PRMS", "SimQ_SACRAMENTO")
+
+# Compute TE for all combinations for the one catchment
+test_ete_all <- expand.grid(input = input_vars, output = output_vars, stringsAsFactors = FALSE) %>%
+  pmap_dfr(function(input, output) {
+    compute_ete_one_catchment(one_catchment, var_input = input, var_output = output)
+  })
+
+# Quick peek
+test_ete_all
+
+```
+
+Compute TE from P to Q_sim in all catchments, for the 4 simulated discharge
+```{r}
+
+# Safe wrapper
+safe_calc_ete <- purrr::safely(calc_ete)
+
+quantiles_scheme = c(31.6, 46, 55, 66.67, 76, 88, 95)
+
+# Worker function for one catchment and one simulated Q
+compute_ete_one_catchment <- function(df_one, var_input = "precipitation", var_output, shuffles = 100) {
+  g <- unique(df_one$gauge_id)[1]
+  
+  df_clean <- df_one %>%
+    transmute(
+      x = as.numeric(.data[[var_input]]),
+      y = as.numeric(.data[[var_output]])
+    ) %>%
+    filter(is.finite(x), is.finite(y)) %>%
+    tidyr::drop_na()
+  
+  if (nrow(df_clean) < 50) {
+    return(tibble(
+      gauge_id = g,
+      variable_input = var_input,
+      variable_output = var_output,
+      ETE = NA_real_
+    ))
+  }
+  
+  res <- safe_calc_ete(
+    x = df_clean$x,
+    y = df_clean$y,
+    lx = 1,
+    ly = 1,
+    entropy = "Shannon",
+    type = "quantiles",
+    quantiles = quintiles_scheme,
+    shuffles = shuffles
+  )
+  
+  tibble(
+    gauge_id = g,
+    variable_input = var_input,
+    variable_output = var_output,
+    ETE = res$result %||% NA_real_
+  )
+}
+
+# Define output models
+output_vars <- c("SimQ_TOPMODEL", "SimQ_ARNOVIC", "SimQ_PRMS", "SimQ_SACRAMENTO")
+
+# Run for all catchments
+results_ete_precip <- merged_data %>%
+  group_split(gauge_id) %>%
+  map_dfr(function(df_catch) {
+    map_dfr(output_vars, ~compute_ete_one_catchment(df_catch, var_input = "precipitation", var_output = .x))
+  })
+
+# Quick check
+glimpse(results_ete_precip)
+head(results_ete_precip)
+
+```
+
+Compute TE from PET to Q_sim in all catchments, for the 4 simulated discharge
+```{r}
+safe_calc_ete <- purrr::safely(calc_ete)
+
+quantiles_scheme = c(5.5, 27, 40, 53, 66.67, 84, 95)
+
+compute_ete_one_catchment <- function(df_one, var_input = "pet", var_output, shuffles = 100) {
+  g <- unique(df_one$gauge_id)[1]
+  
+  df_clean <- df_one %>%
+    transmute(
+      x = as.numeric(.data[[var_input]]),
+      y = as.numeric(.data[[var_output]])
+    ) %>%
+    filter(is.finite(x), is.finite(y)) %>%
+    tidyr::drop_na()
+  
+  if (nrow(df_clean) < 50) {
+    return(tibble(
+      gauge_id = g,
+      variable_input = var_input,
+      variable_output = var_output,
+      ETE = NA_real_
+    ))
+  }
+  
+  res <- safe_calc_ete(
+    x = df_clean$x,
+    y = df_clean$y,
+    lx = 1,
+    ly = 1,
+    entropy = "Shannon",
+    type = "quantiles",
+    quantiles = quintiles_scheme,
+    shuffles = shuffles
+  )
+  
+  tibble(
+    gauge_id = g,
+    variable_input = var_input,
+    variable_output = var_output,
+    ETE = res$result %||% NA_real_
+  )
+}
+
+output_vars <- c("SimQ_TOPMODEL", "SimQ_ARNOVIC", "SimQ_PRMS", "SimQ_SACRAMENTO")
+
+results_ete_pet <- pbapply::pblapply(
+  split(merged_data, merged_data$gauge_id),
+  function(df_catch) {
+    map_dfr(output_vars, ~compute_ete_one_catchment(df_catch, var_input = "pet", var_output = .x))
+  }
+) %>% bind_rows()
+
+# Quick check
+glimpse(results_ete_pet)
+head(results_ete_pet)
+
+```
+
+Save the results
+```{r}
+
+write_csv(results_ete_precip, "ETE_precipitation_generatedQ_all_catchments.csv")
+write_csv(results_ete_pet, "ETE_pet_generatedQ_all_catchments.csv")
+
+# Save as RDS
+saveRDS(results_ete_precip, "ETE_precipitation_generatedQ_all_catchments.rds")
+saveRDS(results_ete_pet, "ETE_pet_generatedQ_all_catchments.rds")
+
+```
+
+Load them
+
+```{r}
+ete_precip_by_model <- readRDS("ETE_precipitation_generatedQ_all_catchments.rds")
+ete_pet_by_model    <- readRDS("ETE_pet_generatedQ_all_catchments.rds")
+
+```
+
+Now let's plot the results in the map
+
+First the TE from precipitation
+
+```{r}
+
+# UK map
+gb_map <- ne_countries(
+  scale = "medium",
+  country = "United Kingdom",
+  returnclass = "sf"
+)
+
+# Prepare data
+ete_pq_plot <- ete_precip_by_model %>%
+  left_join(topo_data, by = "gauge_id") %>%
+  mutate(
+    variable_output = recode(
+      variable_output,
+      "SimQ_TOPMODEL"   = "TOPMODEL",
+      "SimQ_ARNOVIC"    = "ARNOVIC",
+      "SimQ_PRMS"       = "PRMS",
+      "SimQ_SACRAMENTO" = "SACRAMENTO"
+    )
+  )
+
+# Faceted plot
+ggplot() +
+  geom_sf(
+    data = gb_map,
+    fill = "white",
+    color = "grey40",
+    linewidth = 0.4
+  ) +
+  geom_point(
+    data = ete_pq_plot,
+    aes(x = gauge_lon, y = gauge_lat, color = ETE),
+    size = 1.0,
+    alpha = 0.9
+  ) +
+  facet_wrap(~ variable_output, nrow = 1) +
+  scale_color_viridis_b(
+    name = "ETE P→Q",
+    option = "viridis",
+    n.breaks = 5,
+    na.value = "grey80",
+    guide = guide_colorsteps(
+      even.steps = TRUE,
+      ticks = FALSE
+    )
+  ) +
+  coord_sf(
+    xlim = c(-8, 2),
+    ylim = c(49, 61),
+    expand = FALSE
+  ) +
+  theme_void(base_size = 14) +
+  theme(
+    strip.text = element_text(face = "bold", size = 12),
+    legend.position = "right",
+    plot.title = element_text(hjust = 0.5, face = "bold")
+  ) +
+  labs(
+    title = "TE from Precipitation to Simulated Discharge"
+  )
+
+```
+
+Compute and show the statistics
+```{r}
+ete_precip_by_model <- ete_precip_by_model %>%
+  mutate(variable_output = str_remove(variable_output, "^SimQ_"))
+
+ete_pet_by_model <- ete_pet_by_model %>%
+  mutate(variable_output = str_remove(variable_output, "^SimQ_"))
+
+```
+
+```{r}
+stats_p <- ete_precip_by_model %>%
+  group_by(variable_output) %>%
+  summarise(
+    mean_TE   = mean(ETE, na.rm = TRUE),
+    median_TE = median(ETE, na.rm = TRUE),
+    sd_TE     = sd(ETE, na.rm = TRUE),
+    min_TE    = min(ETE, na.rm = TRUE),
+    max_TE    = max(ETE, na.rm = TRUE),
+    IQR_TE    = IQR(ETE, na.rm = TRUE),
+    n         = sum(!is.na(ETE)),
+    .groups = "drop"
+  )
+
+stats_p
+
+```
+
+```{r}
+ggplot(ete_precip_by_model,
+       aes(x = variable_output, y = ETE)) +
+  geom_boxplot() +
+  theme_minimal(base_size = 14) +
+  labs(
+    x = "Model",
+    y = "ETE (P → Q)",
+    title = "Distribution of TE from Precipitation to Simulated Discharge"
+  )
+
+```
+
+Same thing, with the TE from PET
+```{r}
+gb_map <- ne_countries(
+  scale = "medium",
+  country = "United Kingdom",
+  returnclass = "sf"
+)
+
+# Prepare PET → Q data
+ete_pet_plot <- ete_pet_by_model %>%
+  left_join(topo_data, by = "gauge_id") %>%
+  mutate(
+    variable_output = recode(
+      variable_output,
+      "SimQ_TOPMODEL"   = "TOPMODEL",
+      "SimQ_ARNOVIC"    = "ARNOVIC",
+      "SimQ_PRMS"       = "PRMS",
+      "SimQ_SACRAMENTO" = "SACRAMENTO"
+    )
+  )
+
+ggplot() +
+  geom_sf(
+    data = gb_map,
+    fill = "white",
+    color = "grey40",
+    linewidth = 0.4
+  ) +
+  geom_point(
+    data = ete_pet_plot,
+    aes(x = gauge_lon, y = gauge_lat, color = ETE),
+    size = 1.0,
+    alpha = 0.9
+  ) +
+  facet_wrap(~ variable_output, nrow = 1) +
+  scale_color_viridis_b(
+    name = "ETE PET→Q",
+    option = "viridis",
+    n.breaks = 5,
+    na.value = "grey80",
+    guide = guide_colorsteps(
+      even.steps = TRUE,
+      ticks = FALSE
+    )
+  ) +
+  coord_sf(
+    xlim = c(-8, 2),
+    ylim = c(49, 61),
+    expand = FALSE
+  ) +
+  theme_void(base_size = 14) +
+  theme(
+    strip.text = element_text(face = "bold", size = 12),
+    legend.position = "right",
+    plot.title = element_text(hjust = 0.5, face = "bold")
+  ) +
+  labs(
+    title = "TE from PET to Simulated Discharge"
+  )
+
+```
+
+Check the statistics
+```{r}
+
+ete_pet_by_model <- ete_pet_by_model %>%
+  mutate(variable_output = str_remove(variable_output, "^SimQ_"))
+
+ete_precip_by_model <- ete_precip_by_model %>%
+  mutate(variable_output = str_remove(variable_output, "^SimQ_"))
+
+```
+
+```{r}
+stats_pet <- ete_pet_by_model %>%
+  group_by(variable_output) %>%
+  summarise(
+    mean_TE   = mean(ETE, na.rm = TRUE),
+    median_TE = median(ETE, na.rm = TRUE),
+    sd_TE     = sd(ETE, na.rm = TRUE),
+    min_TE    = min(ETE, na.rm = TRUE),
+    max_TE    = max(ETE, na.rm = TRUE),
+    IQR_TE    = IQR(ETE, na.rm = TRUE),
+    n         = sum(!is.na(ETE)),
+    .groups = "drop"
+  )
+
+stats_pet
+
+```
+
+```{r}
+
+ggplot(ete_pet_by_model,
+       aes(x = variable_output, y = ETE)) +
+  geom_boxplot() +
+  theme_minimal(base_size = 14) +
+  labs(
+    x = "Model",
+    y = "ETE (PET → Q)",
+    title = "Distribution of TE from PET to Simulated Discharge"
+  )
+
+```
+

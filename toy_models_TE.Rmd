@@ -1,0 +1,472 @@
+---
+title: "RTransferEntropy Test"
+output: html_notebook
+---
+
+Start with a simple sequence
+
+```{r}
+# Load the required package
+library(RTransferEntropy)
+
+# Define the sequences
+xs <- c(0,1,1,1,1,0,0,0,0)
+ys <- c(0,0,1,1,1,1,0,0,0)
+
+# Compute the Shannon Transfer Entropy in both directions
+te_x_to_y <- transfer_entropy(xs, ys, lx = 1, ly = 1, entropy = "Shannon", shuffles = 5, nboot = 10, quiet = TRUE)
+te_y_to_x <- transfer_entropy(ys, xs, lx = 1, ly = 1, entropy = "Shannon", shuffles = 5, nboot = 10, quiet = TRUE)
+
+# Compute the Effective Transfer Entropy in both directions
+ete_x_to_y <- calc_ete(xs, ys)
+ete_y_to_x <- calc_ete(ys, xs)
+
+print(ete_x_to_y)
+print(ete_y_to_x)
+
+print(te_x_to_y)
+print(te_y_to_x)
+```
+
+```{r}
+# sequence of 100
+
+# Generate the random binary sequence for X
+set.seed(123) # For reproducibility
+X <- sample(0:1, 100, replace = TRUE)
+
+# Create Y as a shifted version of X (Y_t = X_{t-1})
+Y <- c(0, X[1:(length(X)-1)])  # Shift the sequence of X to the left and prepend 0 to the start
+
+# Compute Shannon Transfer Entropy from X to Y
+te_x_to_y <- transfer_entropy(X, Y, lx = 1, ly = 1, shuffles = 50, nboot = 100)
+
+# Compute Shannon Transfer Entropy from Y to X
+te_y_to_x <- transfer_entropy(Y, X, lx = 1, ly = 1, shuffles = 50, nboot = 100)
+
+# Print results
+print(X)
+print(Y)
+print(te_x_to_y)
+print(te_y_to_x)
+```
+
+
+```{r}
+
+###########
+# One run
+###########
+
+# Load required libraries
+library(RTransferEntropy)
+library(ggplot2)
+
+# Set seed for reproducibility
+set.seed(123)
+
+# Initialize variables
+max_length <- 200   # Final sequence length
+step_size <- 10     # Number of new values added at each step
+X <- sample(0:1, 10, replace = TRUE)  # Start with 10 random binary values
+
+# Storage vectors for results
+sequence_lengths <- seq(10, max_length, by = step_size)
+ete_x_to_y_values <- c()
+ete_y_to_x_values <- c()
+
+# Iterative computation of ETE
+for (length in sequence_lengths) {
+  # Append new random binary values to X
+  X <- c(X, sample(0:1, step_size, replace = TRUE))
+  
+  # Create Y as a right-shifted version of X
+  Y <- c(NA, X[-length(X)])  # Shift X to the right
+  
+  # Remove NA values to ensure compatibility
+  X_valid <- X[-1]  # Remove first element to match Y length
+  Y_valid <- Y[-1]  # Remove first element (which was NA)
+  
+  # Compute effective transfer entropy in both directions
+  ete_x_to_y <- calc_ete(X_valid, Y_valid)
+  ete_y_to_x <- calc_ete(Y_valid, X_valid)
+  
+  # Store results
+  ete_x_to_y_values <- c(ete_x_to_y_values, ete_x_to_y)
+  ete_y_to_x_values <- c(ete_y_to_x_values, ete_y_to_x)
+}
+
+# Create a data frame for plotting
+te_results <- data.frame(
+  sequence_length = sequence_lengths,
+  ete_x_to_y = ete_x_to_y_values,
+  ete_y_to_x = ete_y_to_x_values
+)
+
+# Plot the results
+ggplot(te_results, aes(x = sequence_length)) +
+  geom_line(aes(y = ete_x_to_y, color = "X → Y"), size = 1) +
+  geom_line(aes(y = ete_y_to_x, color = "Y → X"), size = 1, linetype = "dashed") +
+  labs(x = "Sequence Length", y = "Effective Transfer Entropy",
+       title = "ETE as Sequence Length Increases",
+       subtitle = "Information flow in both directions for a growing binary sequence") +
+  scale_color_manual(values = c("X → Y" = "blue", "Y → X" = "red")) +
+  theme_minimal()
+
+```
+
+```{r}
+###############
+# multiple runs
+###############
+
+library(ggplot2)
+library(data.table)
+
+# Parameters
+num_runs <- 20  
+max_length <- 200
+step_size <- 10
+sequence_lengths <- seq(10, max_length, by = step_size)
+
+# Initialize results storage
+results <- data.table(sequence_length = integer(),
+                      run = integer(),
+                      ete_x_to_y = numeric(),
+                      ete_y_to_x = numeric())
+
+# Run multiple simulations
+#set.seed(42)  
+for (run in 1:num_runs) {
+  X <- sample(c(0, 1), 10, replace = TRUE)  # Start with 10 values
+  for (seq_len in sequence_lengths) {
+    # Append new values
+    X <- c(X, sample(c(0, 1), step_size, replace = TRUE))
+    Y <- c(NA, X[-length(X)])  # Shift X to create Y
+    
+    # Compute ETE in both directions
+    #ete_x_to_y <- calc_ete(X, Y, shuffles = 50)
+    #ete_y_to_x <- calc_ete(Y, X, shuffles = 50)
+    
+    #k=2
+    ete_x_to_y <- calc_ete(X, Y, lx = 2, ly = 2, shuffles = 50)
+    ete_y_to_x <- calc_ete(Y, X, lx = 2, ly = 2, shuffles = 50)
+    
+    
+    # Replace NA with 0 to avoid missing values
+    ete_x_to_y <- ifelse(is.na(ete_x_to_y), 0, ete_x_to_y)
+    ete_y_to_x <- ifelse(is.na(ete_y_to_x), 0, ete_y_to_x)
+    
+    # Store results
+    results <- rbind(results, data.table(sequence_length = seq_len, run = run,
+                                         ete_x_to_y = ete_x_to_y,
+                                         ete_y_to_x = ete_y_to_x))
+  }
+}
+
+# Compute mean and standard deviation
+summary_results <- results[, .(mean_ete_x_to_y = mean(ete_x_to_y),
+                               sd_ete_x_to_y = sd(ete_x_to_y),
+                               mean_ete_y_to_x = mean(ete_y_to_x),
+                               sd_ete_y_to_x = sd(ete_y_to_x)),
+                           by = sequence_length]
+
+# Plot results
+ggplot(summary_results, aes(x = sequence_length)) +
+  geom_point(aes(y = mean_ete_x_to_y, color = "X → Y")) +
+  geom_errorbar(aes(ymin = mean_ete_x_to_y - sd_ete_x_to_y,
+                    ymax = mean_ete_x_to_y + sd_ete_x_to_y, color = "X → Y"),
+                width = 2, alpha = 0.5) +
+  geom_point(aes(y = mean_ete_y_to_x, color = "Y → X")) +
+  geom_errorbar(aes(ymin = mean_ete_y_to_x - sd_ete_y_to_x,
+                    ymax = mean_ete_y_to_x + sd_ete_y_to_x, color = "Y → X"),
+                width = 2, alpha = 0.5) +
+  labs(title = "Effective Transfer Entropy vs Sequence Length",
+       x = "Sequence Length",
+       y = "Effective Transfer Entropy") +
+  scale_color_manual(name = "Direction",
+                     values = c("X → Y" = "blue", "Y → X" = "red")) +
+  theme_minimal()
+```
+
+```{r}
+##############
+# Different ks
+##############
+
+
+library(ggplot2)
+library(data.table)
+library(RTransferEntropy)
+library(gridExtra)
+
+
+# Parameters
+num_runs <- 10  
+max_length <- 600
+step_size <- 10
+sequence_lengths <- seq(10, max_length, by = step_size)
+markov_orders <- c(1, 2, 3)  # Markov orders to test
+
+# Initialize results storage
+results <- data.table(sequence_length = integer(),
+                      run = integer(),
+                      lx = integer(),
+                      ly = integer(),
+                      ete_x_to_y = numeric(),
+                      ete_y_to_x = numeric())
+
+# Run multiple simulations
+#set.seed(42)
+for (run in 1:num_runs) {
+  set.seed(42 + run)  # Change the seed for each run
+  X <- sample(c(0, 1), 10, replace = TRUE)  # Start with 10 values
+  for (seq_len in sequence_lengths) {
+    # Append new values
+    X <- c(X, sample(c(0, 1), step_size, replace = TRUE))
+    Y <- c(NA, X[-length(X)])  # Shift X to create Y
+    
+    # Loop over different Markov orders
+    for (order in markov_orders) {
+      ete_x_to_y <- calc_ete(X, Y, lx = order, ly = order, shuffles = 10)
+      ete_y_to_x <- calc_ete(Y, X, lx = order, ly = order, shuffles = 10)
+      
+      # Replace NA with 0 to avoid missing values
+      ete_x_to_y <- ifelse(is.na(ete_x_to_y), 0, ete_x_to_y)
+      ete_y_to_x <- ifelse(is.na(ete_y_to_x), 0, ete_y_to_x)
+      
+      # Store results
+      results <- rbind(results, data.table(sequence_length = seq_len, run = run,
+                                           lx = order, ly = order,
+                                           ete_x_to_y = ete_x_to_y,
+                                           ete_y_to_x = ete_y_to_x))
+    }
+  }
+}
+
+# Compute mean and standard deviation
+summary_results <- results[, .(mean_ete_x_to_y = mean(ete_x_to_y),
+                               sd_ete_x_to_y = sd(ete_x_to_y),
+                               mean_ete_y_to_x = mean(ete_y_to_x),
+                               sd_ete_y_to_x = sd(ete_y_to_x)),
+                           by = .(sequence_length, lx, ly)]
+```
+
+```{r}
+ete_lx_sensitivity_plots <- list()
+
+for (order in markov_orders) {
+
+  # decide if this is last plot
+  is_last <- order == tail(markov_orders, 1)
+
+  p <- ggplot(summary_results[lx == order & ly == order],
+              aes(x = sequence_length)) +
+
+    geom_point(aes(y = mean_ete_x_to_y, color = "X → Y")) +
+    geom_errorbar(
+      aes(ymin = mean_ete_x_to_y - sd_ete_x_to_y,
+          ymax = mean_ete_x_to_y + sd_ete_x_to_y,
+          color = "X → Y"),
+      width = 2, alpha = 0.5
+    ) +
+
+    geom_point(aes(y = mean_ete_y_to_x, color = "Y → X")) +
+    geom_errorbar(
+      aes(ymin = mean_ete_y_to_x - sd_ete_y_to_x,
+          ymax = mean_ete_y_to_x + sd_ete_y_to_x,
+          color = "Y → X"),
+      width = 2, alpha = 0.5
+    ) +
+
+    scale_color_manual(values = c("X → Y" = "blue",
+                                  "Y → X" = "red")) +
+
+    labs(
+      title = paste0("Markov order = ", order),
+      x = if (is_last) "Sequence length" else NULL,  # 👈 key change
+      y = "TE"
+    ) +
+    
+    theme_minimal() +
+    theme(
+      legend.position = "none",
+      plot.title = element_text(size = 16, face = "bold"),
+    
+      axis.title.x = element_text(size = 18),
+      axis.title.y = element_text(size = 18),
+    
+      axis.text.x  = element_text(size = 14),
+      axis.text.y  = element_text(size = 14)
+    )
+
+  ete_lx_sensitivity_plots[[paste0("lx_", order)]] <- p
+}
+```
+
+```{r}
+library(patchwork)
+
+fig_ete_lx_sensitivity <- (
+  ete_lx_sensitivity_plots$lx_1 /
+  ete_lx_sensitivity_plots$lx_2 /
+  ete_lx_sensitivity_plots$lx_3
+) +
+  plot_layout(guides = "collect")
+
+fig_ete_lx_sensitivity
+```
+
+
+
+```{r}
+ggsave(
+  filename = "ete_lx_sensitivity.pdf",
+  plot = fig_ete_lx_sensitivity,
+  width = 10,
+  height = 12
+)
+```
+
+
+
+```{r}
+#######################
+# Y shifted 2 positions
+#######################
+
+library(ggplot2)
+library(data.table)
+library(RTransferEntropy)
+library(gridExtra)
+
+# Parameters
+num_runs <- 20  
+max_length <- 650
+step_size <- 10
+sequence_lengths <- seq(10, max_length, by = step_size)
+markov_orders <- c(1, 2, 3)  # Markov orders to test
+
+# Initialize results storage
+results <- data.table(sequence_length = integer(),
+                      run = integer(),
+                      lx = integer(),
+                      ly = integer(),
+                      ete_x_to_y = numeric(),
+                      ete_y_to_x = numeric())
+
+# Run multiple simulations
+for (run in 1:num_runs) {
+  set.seed(42 + run)  # Unique seed per run
+  X <- sample(c(0, 1), 10, replace = TRUE)  # Start with 10 values
+  for (seq_len in sequence_lengths) {
+    # Append new values
+    
+    lag <- 2
+    
+    X <- c(X, sample(c(0, 1), step_size, replace = TRUE))
+    Y <- c(rep(NA, lag), X[1:(length(X) - lag)])
+    #Y <- c(NA, NA, X[1:(length(X) - 2)])
+    #Y <- c(NA, NA, X[-(length(X) - 1):-(length(X))])  # Shift X by two positions
+    
+    # Loop over different Markov orders
+    for (order in markov_orders) {
+      ete_x_to_y <- calc_ete(X, Y, lx = order, ly = order, shuffles = 10)
+      ete_y_to_x <- calc_ete(Y, X, lx = order, ly = order, shuffles = 10)
+      
+      # Replace NA with 0 to avoid missing values
+      ete_x_to_y <- ifelse(is.na(ete_x_to_y), 0, ete_x_to_y)
+      ete_y_to_x <- ifelse(is.na(ete_y_to_x), 0, ete_y_to_x)
+      
+      # Store results
+      results <- rbind(results, data.table(sequence_length = seq_len, run = run,
+                                           lx = order, ly = order,
+                                           ete_x_to_y = ete_x_to_y,
+                                           ete_y_to_x = ete_y_to_x))
+    }
+  }
+}
+
+# Compute mean and standard deviation
+summary_results <- results[, .(mean_ete_x_to_y = mean(ete_x_to_y),
+                               sd_ete_x_to_y = sd(ete_x_to_y),
+                               mean_ete_y_to_x = mean(ete_y_to_x),
+                               sd_ete_y_to_x = sd(ete_y_to_x)),
+                           by = .(sequence_length, lx, ly)]
+```
+
+
+```{r}
+ete_lx_sensitivity_plots_lag2 <- list()
+
+for (order in markov_orders) {
+
+  is_last <- order == tail(markov_orders, 1)
+
+  p <- ggplot(summary_results[lx == order & ly == order],
+              aes(x = sequence_length)) +
+
+    geom_point(aes(y = mean_ete_x_to_y, color = "X → Y")) +
+    geom_errorbar(
+      aes(ymin = mean_ete_x_to_y - sd_ete_x_to_y,
+          ymax = mean_ete_x_to_y + sd_ete_x_to_y,
+          color = "X → Y"),
+      width = 2, alpha = 0.5
+    ) +
+
+    geom_point(aes(y = mean_ete_y_to_x, color = "Y → X")) +
+    geom_errorbar(
+      aes(ymin = mean_ete_y_to_x - sd_ete_y_to_x,
+          ymax = mean_ete_y_to_x + sd_ete_y_to_x,
+          color = "Y → X"),
+      width = 2, alpha = 0.5
+    ) +
+
+    scale_color_manual(values = c("X → Y" = "blue",
+                                  "Y → X" = "red")) +
+
+    labs(
+      title = paste0("Markov order = ", order),
+      x = if (is_last) "Sequence length" else NULL,
+      y = "TE"
+    ) +
+
+    theme_minimal() +
+    theme(
+      legend.position = "none",
+      plot.title = element_text(size = 16, face = "bold"),
+
+      axis.title.x = element_text(size = 18),
+      axis.title.y = element_text(size = 18),
+
+      axis.text.x  = element_text(size = 14),
+      axis.text.y  = element_text(size = 14)
+    )
+
+  ete_lx_sensitivity_plots_lag2[[paste0("lx_", order)]] <- p
+}
+```
+
+```{r}
+library(patchwork)
+
+fig_ete_lx_sensitivity_lag2 <- (
+  ete_lx_sensitivity_plots_lag2$lx_1 /
+  ete_lx_sensitivity_plots_lag2$lx_2 /
+  ete_lx_sensitivity_plots_lag2$lx_3
+) +
+  plot_layout(guides = "collect")
+
+fig_ete_lx_sensitivity_lag2
+```
+
+```{r}
+ggsave(
+  filename = "ete_lx_sensitivity_lag2.pdf",
+  plot = fig_ete_lx_sensitivity_lag2,
+  width = 10,
+  height = 12
+)
+```
+
+

@@ -1,0 +1,659 @@
+---
+title: "TE computation in RRMT models"
+output: html_notebook
+---
+
+Load libraries
+
+```{r}
+library(stringr)
+library(tidyverse)
+library(lubridate)
+library(progressr)
+library(progressr)
+library(RTransferEntropy)
+library(data.table)   
+library(glue) 
+library(dplyr)
+library(ggplot2)
+library(viridis)
+library(scales)
+library(grid)
+library(purrr)
+```
+
+Read the CAMELS-GB timeseries
+```{r}
+data_dir <- "C:/.../8344e4f3-d2ea-44f5-8afa-86d2987543a9/data"
+timeseries_folder <- file.path(data_dir, "timeseries")
+
+load_catchment_timeseries <- function(file_path) {
+  read_csv(file_path, show_col_types = FALSE) %>%
+    mutate(gauge_id = as.numeric(str_extract(basename(file_path), "(?<=timeseries_)\\d+(?=_)")))
+}
+
+all_timeseries <- list.files(timeseries_folder, pattern = "\\.csv$", full.names = TRUE) %>%
+  map_dfr(load_catchment_timeseries) %>%
+  dplyr::filter(!gauge_id %in% c(18011, 26006))
+
+glimpse(all_timeseries)
+
+```
+
+Filter time period: 1988-01-01 to 2008-12-31
+```{r}
+
+all_timeseries_sub <- all_timeseries %>%
+  dplyr::filter(date >= as.Date("1988-01-01") & date <= as.Date("2008-12-31"))
+
+range(all_timeseries_sub$date, na.rm = TRUE)
+
+all_timeseries_sub %>%
+  group_by(gauge_id) %>%
+  summarise(
+    start_date = min(date, na.rm = TRUE),
+    end_date   = max(date, na.rm = TRUE),
+    n_days     = n()
+  )
+
+```
+
+Load topographic data
+
+```{r}
+
+data_dir <- "C:/.../8344e4f3-d2ea-44f5-8afa-86d2987543a9/data"
+
+topo_data <- read_csv(file.path(data_dir, "CAMELS_GB_topographic_attributes.csv"),
+                      show_col_types = FALSE) %>%
+  dplyr::filter(!gauge_id %in% c(18011, 26006)) 
+
+glimpse(topo_data)
+
+```
+
+Read data from Kiraz et al 2023
+
+```{r}
+# Path to the file
+file_1001 <- "C:/.../3ejdmw5t6rjgy28ghgumidwt5f/Qsim_best_RRMT/1001.txt"
+
+# Read the CSV
+sim_1001 <- read_csv(file_1001, show_col_types = FALSE)
+
+# Add a column for the catchment ID
+sim_1001 <- sim_1001 %>%
+  mutate(gauge_id = 1001)
+
+# Inspect
+glimpse(sim_1001)
+head(sim_1001)
+
+```
+
+Filter the common catchments
+
+```{r}
+# Vector of gauge_ids to keep
+valid_gauges <- topo_data$gauge_id  
+
+# List all files in simulation folder
+sim_files <- list.files(sim_dir, pattern = "\\.txt$", full.names = TRUE)
+
+# Filter only files corresponding to valid gauges
+sim_files <- sim_files %>%
+  keep(~ as.numeric(str_remove(basename(.x), "\\.txt$")) %in% valid_gauges)
+
+# Check how many files we kept
+length(sim_files)
+
+```
+
+Load the 621 files
+```{r}
+
+# Helper function to load one catchment
+load_sim_catchment <- function(file_path) {
+  gauge_id <- as.numeric(str_remove(basename(file_path), "\\.txt$"))
+  
+  read_csv(file_path, show_col_types = FALSE) %>%
+    mutate(gauge_id = gauge_id)
+}
+
+# Load all filtered files
+all_sim <- map_dfr(sim_files, load_sim_catchment)
+
+# Create proper Date column
+all_sim <- all_sim %>%
+  mutate(date = make_date(YYYY, MM, DD)) %>%
+  select(date, gauge_id, everything(), -YYYY, -MM, -DD)
+
+# Pivot to long format
+all_sim_long <- all_sim %>%
+  pivot_longer(
+    cols = starts_with("SimQ"),
+    names_to = "model",
+    values_to = "simulated_discharge"
+  )
+
+# Quick check
+glimpse(all_sim_long)
+head(all_sim_long)
+
+```
+
+Append P and PET timeseries
+```{r}
+
+# Merge forcing variables with simulated discharge
+sim_with_forcing <- all_sim_long %>%
+  left_join(
+    all_timeseries_sub %>% select(date, gauge_id, precipitation, pet),
+    by = c("date", "gauge_id")
+  )
+
+# Quick check
+glimpse(sim_with_forcing)
+
+```
+
+Compute TE from P to simQ
+```{r}
+
+# Enable console progress bar
+handlers("progress")
+
+# Safe wrapper around transfer_entropy for X → Y
+safe_calc_ete <- purrr::safely(function(x, y, lx, ly, entropy, type, quantiles, shuffles) {
+  # Skip if inputs too short
+  if(length(x) < 10 | length(y) < 10) return(list(result = NA_real_))
+  
+  te_res <- transfer_entropy(
+    x, y,
+    lx = lx, ly = ly,
+    entropy = entropy,
+    type = type,
+    quantiles = quantiles,
+    nboot = shuffles,
+    quiet = TRUE
+  )
+  
+  # Return ETE for X → Y
+  list(result = te_res$coef["X->Y", "ete"])
+})
+
+# Generic helper function for one catchment per model
+compute_ete_precip_sim <- function(df, p, quantiles) {
+  df_clean <- na.omit(df[, c("precipitation", "simulated_discharge", "gauge_id", "model")])
+  
+  gauge_id <- unique(df_clean$gauge_id)[1]
+  model <- unique(df_clean$model)[1]
+  
+  p()
+  
+  if (nrow(df_clean) < 50) {
+    return(tibble(
+      gauge_id = gauge_id,
+      model = model,
+      ETE_precip_simQ = NA_real_
+    ))
+  }
+  
+  result <- safe_calc_ete(
+    x = df_clean$precipitation,
+    y = df_clean$simulated_discharge,
+    lx = 1, ly = 1,
+    entropy = "Shannon",
+    type = "quantiles",
+    quantiles = quantiles,
+    shuffles = 100
+  )
+  
+  tibble(
+    gauge_id = gauge_id,
+    model = model,
+    ETE_precip_simQ = result$result %||% NA_real_
+  )
+}
+
+# Quantile sets: use customs and terciles as control
+original_quantiles <- c(31.6, 46, 55, 66.67, 76, 88, 95)
+terciles <- c(33.33, 66.67)
+
+# Compute TE for custom quantiles
+results_ete_original <- with_progress({
+  p <- progressor(along = unique(paste(sim_with_forcing$gauge_id, sim_with_forcing$model)))
+  
+  sim_with_forcing %>%
+    group_by(gauge_id, model) %>%
+    group_split() %>%
+    map_dfr(~compute_ete_precip_sim(.x, p, original_quantiles)) %>%
+    mutate(quantile_scheme = "original")
+})
+
+# Compute TE for terciles
+results_ete_terciles <- with_progress({
+  p <- progressor(along = unique(paste(sim_with_forcing$gauge_id, sim_with_forcing$model)))
+  
+  sim_with_forcing %>%
+    group_by(gauge_id, model) %>%
+    group_split() %>%
+    map_dfr(~compute_ete_precip_sim(.x, p, terciles)) %>%
+    mutate(quantile_scheme = "terciles")
+})
+
+# Combine results
+results_ete_all <- bind_rows(results_ete_original, results_ete_terciles)
+
+# Quick check
+glimpse(results_ete_all)
+
+```
+
+Save the results
+```{r}
+saveRDS(results_ete_original, "results_ete_original_Kiraz2023.rds")
+saveRDS(results_ete_terciles, "results_ete_terciles_Kiraz2023.rds")
+
+```
+
+Compute and save TE from PET -> simQ
+```{r}
+# Compute TE from PET -> simQ
+handlers("progress")  
+
+safe_transfer_ete <- purrr::safely(function(x, y, lx, ly, entropy, type, quantiles, shuffles) {
+  if (length(x) < 10 || length(y) < 10) return(list(result = NA_real_))
+  te_res <- transfer_entropy(
+    x = x, y = y,
+    lx = lx, ly = ly,
+    entropy = entropy,
+    type = type,
+    quantiles = quantiles,
+    nboot = shuffles,
+    quiet = TRUE
+  )
+  list(result = te_res$coef["X->Y", "ete"])
+})
+
+
+compute_ete_forcing_sim <- function(df, p, forcing_col, quantiles) {
+  keep_cols <- c(forcing_col, "simulated_discharge", "gauge_id", "model")
+  df_clean <- na.omit(df[, keep_cols])
+  
+  gauge_id <- unique(df_clean$gauge_id)[1]
+  model <- unique(df_clean$model)[1]
+  
+  p()  
+  
+  if (nrow(df_clean) < 50) {
+    return(tibble(
+      gauge_id = gauge_id,
+      model = model,
+      ETE = NA_real_
+    ))
+  }
+  
+  x_vec <- df_clean[[forcing_col]]
+  y_vec <- df_clean$simulated_discharge
+  
+  res <- safe_transfer_ete(
+    x = x_vec,
+    y = y_vec,
+    lx = 1, ly = 1,
+    entropy = "Shannon",
+    type = "quantiles",
+    quantiles = quantiles,
+    shuffles = 100
+  )
+  
+  tibble(
+    gauge_id = gauge_id,
+    model = model,
+    ETE = res$result %||% NA_real_
+  )
+}
+
+# Quantile sets
+custom_quantiles_pet <- c(5.5, 27, 40, 53, 66.67, 84, 95) 
+terciles <- c(33.33, 66.67)
+
+quantile_list <- list(
+  custom = custom_quantiles_pet,
+  terciles = terciles
+)
+
+run_for_quantile_scheme <- function(quantile_vec, scheme_name, forcing_col = "pet") {
+  with_progress({
+    p <- progressor(along = unique(paste(sim_with_forcing$gauge_id, sim_with_forcing$model)))
+    sim_with_forcing %>%
+      group_by(gauge_id, model) %>%
+      group_split() %>%
+      map_dfr(~ compute_ete_forcing_sim(.x, p, forcing_col = forcing_col, quantiles = quantile_vec)) %>%
+      mutate(
+        quantile_scheme = scheme_name,
+        forcing = forcing_col
+      )
+  })
+}
+
+results_pet_list <- imap(quantile_list, ~ run_for_quantile_scheme(.x, .y, forcing_col = "pet"))
+
+results_pet_all <- rbindlist(results_pet_list, use.names = TRUE, fill = TRUE) %>% as_tibble()
+
+results_pet_all <- results_pet_all %>%
+  select(gauge_id, model, forcing, quantile_scheme, ETE)
+
+# Save it
+timestamp <- format(Sys.time(), "%Y%m%d_%H%M%S")
+outfile <- glue("ETE_PET_to_simQ_Kiraz_{timestamp}.rds")
+saveRDS(results_pet_all, outfile)
+
+# quick check
+glimpse(results_pet_all)
+message("Saved PET->simQ results to: ", outfile)
+
+```
+
+Load the results
+```{r}
+results_ete_original  <- readRDS("results_ete_original_Kiraz2023.rds")
+results_ete_terciles  <- readRDS("results_ete_terciles_Kiraz2023.rds")
+
+results_precip_all <- bind_rows(results_ete_original, results_ete_terciles)
+
+```
+
+```{r}
+results_precip_all <- results_precip_all %>%
+  mutate(
+    ETE_precip_simQ = map_dbl(
+      ETE_precip_simQ,
+      ~ if (is.list(.x)) .x$result else .x
+    )
+  )
+```
+
+```{r}
+results_precip_all <- results_precip_all %>%
+  mutate(
+    ETE_precip_simQ = unname(ETE_precip_simQ)
+  )
+
+```
+
+
+```{r}
+str(results_precip_all$ETE_precip_simQ)
+
+```
+
+Compute and show the statistics
+```{r}
+results_precip_all %>%
+  group_by(model, quantile_scheme) %>%
+  summarise(
+    mean_ETE   = mean(ETE_precip_simQ, na.rm = TRUE),
+    median_ETE = median(ETE_precip_simQ, na.rm = TRUE),
+    sd_ETE     = sd(ETE_precip_simQ, na.rm = TRUE),
+    min_ETE    = min(ETE_precip_simQ, na.rm = TRUE),
+    max_ETE    = max(ETE_precip_simQ, na.rm = TRUE),
+    n          = sum(!is.na(ETE_precip_simQ)),
+    .groups = "drop"
+  )
+
+```
+
+```{r}
+results_precip_all %>%
+  group_by(model, quantile_scheme) %>%
+  summarise(
+    mean_ETE   = mean(ETE_precip_simQ, na.rm = TRUE),
+    median_ETE = median(ETE_precip_simQ, na.rm = TRUE),
+    sd_ETE     = sd(ETE_precip_simQ, na.rm = TRUE),
+    min_ETE    = min(ETE_precip_simQ, na.rm = TRUE),
+    max_ETE    = max(ETE_precip_simQ, na.rm = TRUE),
+    n          = sum(!is.na(ETE_precip_simQ)),
+    .groups = "drop"
+  )
+
+```
+
+
+```{r}
+# Filter for custom bins and clean model names
+results_precip_all_plot <- results_precip_all %>%
+  filter(quantile_scheme == "original") %>%
+  mutate(
+    model_clean = case_when(
+      model == "SimQ_PDM_2PAR"  ~ "PDM 2-par",
+      model == "SimQ_PDM_CRES"  ~ "PDM CRES",
+      model == "SimQ_PDM_LEAK"  ~ "PDM LEAK",
+      model == "SimQ_PEN_2PAR"  ~ "PEN 2-par",
+      model == "SimQ_PEN_CRES"  ~ "PEN CRES",
+      model == "SimQ_PEN_LEAK"  ~ "PEN LEAK",
+      TRUE ~ model
+    ),
+    model_clean = factor(
+      model_clean,
+      levels = c("PDM 2-par", "PDM CRES", "PDM LEAK",
+                 "PEN 2-par", "PEN CRES", "PEN LEAK") 
+    )
+  )
+
+# Boxplot
+ggplot(results_precip_all_plot, aes(x = model_clean, y = ETE_precip_simQ)) +
+  geom_boxplot(alpha = 0.7, outlier.size = 1.0) +
+  coord_flip() +
+  labs(
+    title = "Distribution of TE (P → simQ)",
+    x = "Model",
+    y = expression(ETE)
+  ) +
+  theme_minimal(base_size = 14) +
+  theme(
+    legend.position = "none"
+  )
+
+```
+
+Show the values in the map
+```{r}
+
+ete_map_data <- results_precip_all %>%
+  filter(quantile_scheme == "original") %>%
+  select(gauge_id, model, ETE_precip_simQ)
+
+```
+
+```{r}
+
+# Prepare map data for TE (P → Q)
+TE_map_P_Kiraz_raw <- results_precip_all %>%
+  filter(quantile_scheme == "original") %>%
+  left_join(
+    topo_data %>% select(gauge_id, gauge_lat, gauge_lon),
+    by = "gauge_id"
+  ) %>%
+  mutate(
+    model_clean = case_when(
+      model == "SimQ_PDM_2PAR"  ~ "PDM/2-par",
+      model == "SimQ_PDM_CRES"  ~ "PDM/CRES",
+      model == "SimQ_PDM_LEAK"  ~ "PDM/LEAK",
+      model == "SimQ_PEN_2PAR"  ~ "PEN/2-par",
+      model == "SimQ_PEN_CRES"  ~ "PEN/CRES",
+      model == "SimQ_PEN_LEAK"  ~ "PEN/LEAK",
+      TRUE ~ model
+    ),
+    model_clean = factor(
+      model_clean,
+      levels = c(
+        "PDM/2-par", "PDM/CRES", "PDM/LEAK",
+        "PEN/2-par", "PEN/CRES", "PEN/LEAK"
+      )
+    )
+  )
+
+library(ggplot2)
+library(viridis)
+library(scales)
+
+# Example with continuous TE values
+lim <- max(abs(TE_map_P_Kiraz_raw$ETE_precip_simQ), na.rm = TRUE)
+
+ggplot() +
+  geom_sf(data = gb_map, fill = NA, color = "grey60", linewidth = 0.4) +
+  geom_point(
+    data = TE_map_P_Kiraz_raw,
+    aes(x = gauge_lon, y = gauge_lat, color = ETE_precip_simQ),
+    size = 0.7,
+    alpha = 0.8
+  ) +
+  scale_color_viridis_b(
+    option = "viridis",
+    n.breaks = 5,
+    na.value = "grey80",
+    guide = guide_colorsteps(
+      even.steps = TRUE,
+      ticks = FALSE
+    )
+  ) +
+  facet_wrap(~ model_clean, nrow = 1) +
+  coord_sf(xlim = c(-8, 2), ylim = c(49, 61), expand = FALSE) +
+  labs(title = "Spatial distribution of TE (P → Q)") +
+  theme_minimal(base_size = 14) +
+  theme(
+    panel.grid = element_blank(),
+    legend.position = "bottom",
+    legend.key.width = unit(2, "cm"),
+    axis.title = element_blank(),
+    axis.text = element_blank(),
+    axis.ticks = element_blank(),
+    strip.text = element_text(size = 8),
+    strip.background = element_blank()
+  )
+
+```
+
+Same thing, with PET as a driver
+```{r}
+results_pet_all <- results_pet_all %>%
+  mutate(
+    ETE = map_dbl(ETE, ~ if (is.list(.x)) .x$result else .x),
+    ETE = unname(ETE)
+  )
+```
+
+```{r}
+results_pet_all %>%
+  group_by(model, quantile_scheme) %>%
+  summarise(
+    mean_ETE   = mean(ETE, na.rm = TRUE),
+    median_ETE = median(ETE, na.rm = TRUE),
+    sd_ETE     = sd(ETE, na.rm = TRUE),
+    min_ETE    = min(ETE, na.rm = TRUE),
+    max_ETE    = max(ETE, na.rm = TRUE),
+    n          = sum(!is.na(ETE)),
+    .groups = "drop"
+  )
+
+```
+
+```{r}
+results_pet_all %>%
+  filter(quantile_scheme == "original") %>%
+  mutate(
+    model_clean = case_when(
+      model == "SimQ_PDM_2PAR"  ~ "PDM 2-par",
+      model == "SimQ_PDM_CRES"  ~ "PDM CRES",
+      model == "SimQ_PDM_LEAK"  ~ "PDM LEAK",
+      model == "SimQ_PEN_2PAR"  ~ "PEN 2-par",
+      model == "SimQ_PEN_CRES"  ~ "PEN CRES",
+      model == "SimQ_PEN_LEAK"  ~ "PEN LEAK",
+      TRUE ~ model
+    ),
+    model_clean = factor(
+      model_clean,
+      levels = c("PDM 2-par", "PDM CRES", "PDM LEAK",
+                 "PEN 2-par", "PEN CRES", "PEN LEAK")
+    )
+  ) %>%
+  ggplot(aes(x = model_clean, y = ETE)) +
+  geom_boxplot(alpha = 0.7, outlier.size = 1.0) +
+  coord_flip() +
+  labs(
+    title = "Distribution of TE (PET → simQ)",
+    x = "Model",
+    y = expression(ETE)
+  ) +
+  theme_minimal(base_size = 14)
+
+```
+
+```{r}
+# Prepare map data for TE(PET→simQ)
+TE_map_PET_raw <- results_pet_all %>%
+  filter(quantile_scheme == "original") %>%
+  left_join(
+    topo_data %>% select(gauge_id, gauge_lat, gauge_lon),
+    by = "gauge_id"
+  ) %>%
+  mutate(
+    model_clean = case_when(
+      model == "SimQ_PDM_2PAR"  ~ "PDM/2-par",
+      model == "SimQ_PDM_CRES"  ~ "PDM/CRES",
+      model == "SimQ_PDM_LEAK"  ~ "PDM/LEAK",
+      model == "SimQ_PEN_2PAR"  ~ "PEN/2-par",
+      model == "SimQ_PEN_CRES"  ~ "PEN/CRES",
+      model == "SimQ_PEN_LEAK"  ~ "PEN/LEAK",
+      TRUE ~ model
+    ),
+    model_clean = factor(
+      model_clean,
+      levels = c(
+        "PDM/2-par", "PDM/CRES", "PDM/LEAK",
+        "PEN/2-par", "PEN/CRES", "PEN/LEAK"
+      )
+    )
+  )
+
+lim <- max(abs(TE_map_PET_raw$ETE), na.rm = TRUE)
+
+# Map plot
+ggplot() +
+  geom_sf(data = gb_map, fill = NA, color = "grey60", linewidth = 0.4) +
+  geom_point(
+    data = TE_map_PET_raw,
+    aes(x = gauge_lon, y = gauge_lat, color = ETE),
+    size = 0.7, alpha = 0.8
+  ) +
+  scale_color_viridis_b(
+    option = "viridis",
+    n.breaks = 5,               
+    na.value = "grey80",
+    guide = guide_colorsteps(
+      even.steps = TRUE,
+      ticks = FALSE,
+      label.position = "bottom",  
+      title.position = "top"
+    ),
+    name = "ETE"
+  ) +
+  facet_wrap(~ model_clean, nrow = 1) +
+  coord_sf(xlim = c(-8, 2), ylim = c(49, 61), expand = FALSE) +
+  labs(title = "Spatial distribution of TE (PET → simQ)") +
+  theme_minimal(base_size = 14) +
+  theme(
+    panel.grid = element_blank(),
+    legend.position = "bottom",
+    legend.key.width = unit(2, "cm"),   
+    legend.text = element_text(size = 10),
+    axis.title = element_blank(),
+    axis.text = element_blank(),
+    axis.ticks = element_blank(),
+    strip.text = element_text(size = 8),
+    strip.background = element_blank()
+  )
+
+```
+

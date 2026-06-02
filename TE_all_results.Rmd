@@ -1,0 +1,3311 @@
+---
+title: "TE results: correlation with atributes and models comparison"
+output: html_notebook
+---
+
+%%%%%%%%%%%%%%%%%%%%%
+CAMBIAR LOS TERCILES ANTES DE SUBIR
+$$$$$$$$$$$$$$$$$$$$$$$$$$$$$
+
+Load libraries
+```{r}
+library(readr)
+library(dplyr)
+library(ggplot2)
+library(tidyr)
+library(purrr)
+```
+
+
+Load the TE computations with obs data
+```{r}
+results_ete_obsQ_long <- readRDS("ETE_results_all_long.rds")
+results_ete_obsQ_wide <- readRDS("ETE_results_all_wide.rds")
+```
+
+
+```{r}
+str(results_ete_obsQ_long)
+```
+
+
+Load the computed TE from the Benchmark models
+```{r}
+# Load CSV files
+benchmark_TE_precip <- read_csv("ETE_precipitation_generatedQ_all_catchments.csv") %>%
+  mutate(model_type = "Benchmark (precip → Q)")
+
+benchmark_TE_pet <- read_csv("ETE_pet_generatedQ_all_catchments.csv") %>%
+  mutate(model_type = "Benchmark (PET → Q)")
+```
+
+```{r}
+str(benchmark_TE_precip)
+str(benchmark_TE_pet)
+```
+
+```{r}
+common_ids <- results_ete_obsQ_long %>%
+  filter(scheme == "Custom") %>%
+  pull(gauge_id) %>%
+  unique()
+```
+
+```{r}
+obs_precip <- results_ete_obsQ_long %>%
+  filter(scheme == "Custom", driver == "precip") %>%
+  filter(gauge_id %in% common_ids) %>%
+  transmute(
+    gauge_id,
+    model = "OBS",
+    ETE_obs = ETE
+  )
+```
+
+
+```{r}
+obs_pet <- results_ete_obsQ_long %>%
+  filter(scheme == "Custom", driver == "pet") %>%
+  filter(gauge_id %in% common_ids) %>%
+  transmute(
+    gauge_id,
+    model = "OBS",
+    ETE_obs = ETE
+  )
+```
+
+
+Benchmark models
+```{r}
+bench_precip <- benchmark_TE_precip %>%
+  filter(gauge_id %in% common_ids) %>%
+  transmute(
+    gauge_id,
+    model = variable_output,
+    ETE_benchmark = ETE
+  )
+```
+
+```{r}
+bench_pet <- benchmark_TE_pet %>%
+  filter(gauge_id %in% common_ids) %>%
+  transmute(
+    gauge_id,
+    model = variable_output,
+    ETE_benchmark = ETE
+  )
+```
+
+
+```{r}
+obs_precip %>% count(gauge_id) %>% summary()
+obs_pet %>% count(gauge_id) %>% summary()
+```
+
+```{r}
+length(intersect(obs_precip$gauge_id, obs_pet$gauge_id))
+```
+
+```{r}
+bench_precip %>% count(gauge_id) %>% summary()
+bench_pet %>% count(gauge_id) %>% summary()
+```
+
+```{r}
+length(intersect(bench_precip$gauge_id, bench_pet$gauge_id))
+```
+
+```{r}
+str(obs_precip)
+str(bench_precip)
+```
+
+
+```{r}
+names(obs_precip)
+names(obs_pet)
+```
+
+```{r}
+names(bench_precip)
+names(bench_pet)
+```
+
+```{r}
+length(intersect(obs_precip$gauge_id, bench_precip$gauge_id))
+```
+
+```{r}
+length(intersect(obs_pet$gauge_id, bench_pet$gauge_id))
+```
+
+Merge obs and benchmark
+
+Precipitation
+```{r}
+precip_df <- bench_precip %>%
+  left_join(obs_precip, by = "gauge_id")
+```
+
+```{r}
+precip_df <- bench_precip %>%
+  left_join(obs_precip, by = "gauge_id") %>%
+  rename(model = model.x) %>%
+  select(-model.y)
+```
+
+
+```{r}
+str(precip_df)
+head(precip_df)
+```
+
+PET
+```{r}
+pet_df <- bench_pet %>%
+  left_join(obs_pet, by = "gauge_id")
+```
+
+```{r}
+pet_df <- bench_pet %>%
+  left_join(obs_pet, by = "gauge_id") %>%
+  rename(model = model.x) %>%
+  select(-model.y)
+```
+
+```{r}
+str(pet_df)
+head(pet_df)
+```
+
+Add RRMT models TE results
+
+Read the TE computed with simQ for the RRMT models
+
+```{r}
+# Load RRMT TE for precip driver
+rrmt_ete_precip <- readRDS("results_ete_original_Kiraz2023.rds") %>%
+  filter(quantile_scheme == "custom") %>%
+  mutate(
+    ETE = as.numeric(ETE_precip_simQ),
+    driver = "precip",
+    model_type = model
+  ) %>%
+  select(gauge_id, driver, ETE, model_type)
+
+# Quick check
+head(rrmt_ete_precip)
+str(rrmt_ete_precip)
+```
+
+```{r}
+# Load RRMT TE for PET driver
+rrmt_ete_pet <- readRDS("ETE_PET_to_simQ_Kiraz_20251102_205808.rds") %>%
+  filter(quantile_scheme == "custom") %>%
+  mutate(
+    ETE = as.numeric(ETE),
+    driver = "pet",
+    model_type = model
+  ) %>%
+  select(gauge_id, driver, ETE, model_type)
+
+
+# Quick check
+head(rrmt_ete_pet)
+str(rrmt_ete_pet)
+```
+
+```{r}
+names(rrmt_ete_precip)
+names(rrmt_ete_pet)
+```
+
+Clean and align the names and drivers
+```{r}
+rrmt_precip_clean <- rrmt_ete_precip %>%
+  transmute(
+    gauge_id,
+    model = model_type,
+    ETE_rrmt = ETE
+  )
+```
+
+
+```{r}
+rrmt_pet_clean <- rrmt_ete_pet %>%
+  transmute(
+    gauge_id,
+    model = model_type,
+    ETE_rrmt = ETE
+  )
+```
+
+
+Merge with the data
+```{r}
+precip_df <- precip_df %>%
+  left_join(rrmt_precip_clean, by = c("gauge_id", "model"))
+```
+
+```{r}
+pet_df <- pet_df %>%
+  left_join(rrmt_pet_clean, by = c("gauge_id", "model"))
+```
+
+
+```{r}
+str(precip_df)
+head(precip_df)
+```
+
+```{r}
+precip_all <- bind_rows(
+  precip_df %>%
+    transmute(gauge_id, model, ETE = ETE_benchmark, source = "benchmark"),
+
+  rrmt_precip_clean %>%
+    transmute(gauge_id, model, ETE = ETE_rrmt, source = "rrmt"),
+
+  obs_precip %>%
+    transmute(gauge_id, model = "OBS", ETE = ETE_obs, source = "obs")
+)
+```
+
+```{r}
+pet_all <- bind_rows(
+  pet_df %>%
+    transmute(gauge_id, model, ETE = ETE_benchmark, source = "benchmark"),
+
+  rrmt_pet_clean %>%
+    transmute(gauge_id, model, ETE = ETE_rrmt, source = "rrmt"),
+
+  obs_pet %>%
+    transmute(gauge_id, model = "OBS", ETE = ETE_obs, source = "obs")
+)
+```
+
+```{r}
+str(precip_all)
+head(precip_all)
+```
+
+```{r}
+str(pet_all)
+head(pet_all)
+```
+
+```{r}
+names(precip_all)
+names(pet_all)
+```
+
+```{r}
+precip_all %>% count(source)
+pet_all %>% count(source)
+```
+
+Combine all models together
+```{r}
+models_precip <- bind_rows(
+  bench_precip %>%
+    rename(ETE_model = ETE_benchmark),
+
+  rrmt_precip_clean %>%
+    rename(ETE_model = ETE_rrmt)
+)
+```
+
+```{r}
+models_pet <- bind_rows(
+  bench_pet %>%
+    rename(ETE_model = ETE_benchmark),
+
+  rrmt_pet_clean %>%
+    rename(ETE_model = ETE_rrmt)
+)
+```
+
+Attach OBS
+```{r}
+precip_final <- models_precip %>%
+  left_join(obs_precip, by = "gauge_id")
+```
+
+```{r}
+precip_final <- precip_final %>%
+  rename(model = model.x) %>%
+  select(-model.y)
+```
+
+```{r}
+str(precip_final)
+head(precip_final)
+```
+
+```{r}
+precip_final %>% count(gauge_id, model) %>% summary()
+```
+
+```{r}
+pet_final <- models_pet %>%
+  left_join(obs_pet, by = "gauge_id")
+```
+
+```{r}
+pet_final <- pet_final %>%
+  rename(model = model.x) %>%
+  select(-model.y)
+```
+
+```{r}
+str(pet_final)
+head(pet_final)
+```
+
+```{r}
+precip_final %>% distinct(model) %>% arrange(model)
+pet_final %>% distinct(model) %>% arrange(model)
+```
+
+Remove SimQ prefix
+```{r}
+precip_final <- precip_final %>%
+  mutate(model = gsub("^SimQ_", "", model))
+
+pet_final <- pet_final %>%
+  mutate(model = gsub("^SimQ_", "", model))
+```
+
+Include the computation of Delta TE = TE(simQ)-TE(obsQ)
+```{r}
+precip_final <- precip_final %>%
+  mutate(delta_TE = ETE_model - ETE_obs)
+```
+
+```{r}
+pet_final <- pet_final %>%
+  mutate(delta_TE = ETE_model - ETE_obs)
+```
+
+```{r}
+summary(precip_final$delta_TE)
+summary(pet_final$delta_TE)
+```
+
+```{r}
+str(precip_final)
+str(pet_final)
+```
+
+Load the NSE values
+
+Benchmark models
+```{r}
+scores_path <- "C:/.../3ma509dlakcf720aw8x82aq4tm/Summary_Scores/Best_Scores.txt"
+
+best_scores <- read.csv(
+  scores_path,
+  skip = 4,        
+  header = TRUE,
+  stringsAsFactors = FALSE
+)
+```
+
+
+```{r}
+# Quick look
+names(best_scores)
+head(best_scores)
+str(best_scores)
+```
+
+Clean and reshape NSE
+```{r}
+nse_long <- best_scores %>%
+  rename(gauge_id = Gauge_ID) %>%
+  select(gauge_id,
+         NSE_060, NSE_230, NSE_342, NSE_426) %>%
+  pivot_longer(
+    cols = starts_with("NSE_"),
+    names_to = "model_code",
+    values_to = "NSE"
+  )
+```
+
+map model names
+```{r}
+nse_long <- nse_long %>%
+  mutate(model = case_when(
+    model_code == "NSE_060" ~ "TOPMODEL",
+    model_code == "NSE_230" ~ "ARNOVIC",
+    model_code == "NSE_342" ~ "PRMS",
+    model_code == "NSE_426" ~ "SACRAMENTO"
+  ))
+```
+
+```{r}
+nse_final <- nse_long %>%
+  select(gauge_id, model, NSE)
+```
+
+```{r}
+str(nse_final)
+head(nse_final)
+```
+
+Merge into the data set
+
+Precipitation
+```{r}
+precip_final <- precip_final %>%
+  left_join(nse_long, by = c("gauge_id", "model"))
+```
+
+```{r}
+precip_final <- precip_final %>%
+  select(-model_code)
+```
+
+```{r}
+str(precip_final)
+head(precip_final)
+```
+
+```{r}
+summary(precip_final$NSE)
+table(is.na(precip_final$NSE))
+```
+
+PET
+```{r}
+pet_final <- pet_final %>%
+  left_join(nse_long, by = c("gauge_id", "model"))
+```
+
+```{r}
+pet_final <- pet_final %>%
+  select(-model_code)
+```
+
+
+```{r}
+str(pet_final)
+head(pet_final)
+```
+
+Load the NSE values for the RRMT models
+```{r}
+# Path to the Kiraz NSE/KGE scores
+scores_path_kiraz <- "C:/.../3ejdmw5t6rjgy28ghgumidwt5f/Best_scores/best_nse_kge_scores_RRMT.txt"
+
+# Read the NSE scores
+kiraz_scores <- read.csv(
+  scores_path_kiraz,
+  skip = 1,       
+  header = TRUE,
+  stringsAsFactors = FALSE
+)
+```
+
+
+```{r}
+# Quick check
+names(kiraz_scores)
+head(kiraz_scores)
+str(kiraz_scores)
+```
+
+Align the data set
+```{r}
+rrmt_nse <- kiraz_scores %>%
+  rename(gauge_id = Gauge_ID) %>%
+  select(gauge_id, starts_with("NSE_"))
+```
+
+```{r}
+rrmt_nse_long <- rrmt_nse %>%
+  pivot_longer(
+    cols = starts_with("NSE_"),
+    names_to = "model",
+    values_to = "NSE"
+  )
+```
+
+clean model names
+```{r}
+rrmt_nse_long <- rrmt_nse_long %>%
+  mutate(model = gsub("NSE_", "", model))
+```
+
+```{r}
+str(rrmt_nse_long)
+head(rrmt_nse_long)
+```
+
+Merge the RRMT NSE into the main tables
+
+Precipitation
+```{r}
+precip_final <- precip_final %>%
+  left_join(rrmt_nse_long, by = c("gauge_id", "model"))
+```
+
+```{r}
+precip_final <- precip_final %>%
+  rename(NSE_benchmark = NSE.x)
+```
+
+```{r}
+precip_final <- precip_final %>%
+  rename(NSE_rrmt = NSE.y)
+```
+
+
+```{r}
+names(precip_final)
+```
+
+Combine into one single NSE column
+```{r}
+bench_long <- precip_final %>%
+  transmute(
+    gauge_id,
+    model,
+    system = "benchmark",
+    ETE_model,
+    ETE_obs,
+    delta_TE,
+    NSE = NSE_benchmark
+  ) %>%
+  filter(!is.na(NSE))
+```
+
+```{r}
+rrmt_long <- precip_final %>%
+  transmute(
+    gauge_id,
+    model,
+    system = "rrmt",
+    ETE_model,
+    ETE_obs,
+    delta_TE,
+    NSE = NSE_rrmt
+  ) %>%
+  filter(!is.na(NSE))
+```
+
+```{r}
+precip_final_clean <- bind_rows(bench_long, rrmt_long)
+```
+
+```{r}
+str(precip_final_clean)
+head(precip_final_clean)
+```
+
+```{r}
+colSums(is.na(precip_final_clean))
+```
+
+```{r}
+precip_final_clean %>%
+  group_by(system) %>%
+  summarise(
+    n = n(),
+    n_NA_NSE = sum(is.na(NSE)),
+    n_valid_NSE = sum(!is.na(NSE))
+  )
+```
+
+Sanity check
+```{r}
+precip_final_clean %>%
+  group_by(system, model) %>%
+  summarise(n = n(), n_NA_NSE = sum(is.na(NSE)), .groups = "drop")
+```
+
+same with PET
+```{r}
+pet_final <- pet_final %>%
+  left_join(rrmt_nse_long, by = c("gauge_id", "model"))
+```
+
+```{r}
+pet_final <- pet_final %>%
+  rename(NSE_benchmark = NSE.x)
+```
+
+```{r}
+pet_final <- pet_final %>%
+  rename(NSE_rrmt = NSE.y)
+```
+
+```{r}
+names(precip_final)
+```
+
+```{r}
+bench_long_pet <- pet_final %>%
+  transmute(
+    gauge_id,
+    model,
+    system = "benchmark",
+    ETE_model,
+    ETE_obs,
+    delta_TE,
+    NSE = NSE_benchmark
+  ) %>%
+  filter(!is.na(NSE))
+```
+
+```{r}
+rrmt_long_pet <- pet_final %>%
+  transmute(
+    gauge_id,
+    model,
+    system = "rrmt",
+    ETE_model,
+    ETE_obs,
+    delta_TE,
+    NSE = NSE_rrmt
+  ) %>%
+  filter(!is.na(NSE))
+```
+
+```{r}
+pet_final_clean <- bind_rows(bench_long_pet, rrmt_long_pet)
+```
+
+```{r}
+str(pet_final_clean)
+head(pet_final_clean)
+```
+
+```{r}
+colSums(is.na(pet_final_clean))
+```
+
+```{r}
+pet_final_clean %>%
+  group_by(system) %>%
+  summarise(
+    n = n(),
+    n_NA_NSE = sum(is.na(NSE)),
+    n_valid_NSE = sum(!is.na(NSE))
+  )
+```
+
+```{r}
+pet_final_clean %>%
+  group_by(system, model) %>%
+  summarise(n = n(), n_NA_NSE = sum(is.na(NSE)), .groups = "drop")
+```
+
+Load catchment data from CAMELS-GB
+
+```{r}
+
+topo_data <- read_csv(
+  file.path(data_dir, "CAMELS_GB_topographic_attributes.csv"), 
+  show_col_types = FALSE
+)
+
+land_data <- read_csv(
+  file.path(data_dir, "CAMELS_GB_landcover_attributes.csv"),
+  show_col_types = FALSE
+)
+
+hydro_data <- read_csv(
+  file.path(data_dir, "CAMELS_GB_hydrologic_attributes.csv"),
+  show_col_types = FALSE
+)
+
+clim_data <- read_csv(
+  file.path(data_dir, "CAMELS_GB_climatic_attributes.csv"),
+  show_col_types = FALSE
+)
+
+```
+
+```{r}
+str(topo_data)
+str(land_data)
+str(hydro_data)
+str(clim_data)
+```
+
+```{r}
+names(topo_data)
+names(land_data)
+names(hydro_data)
+names(clim_data)
+```
+
+```{r}
+head(topo_data)
+head(land_data)
+head(hydro_data)
+head(clim_data)
+```
+
+Merge all CAMELS-GB layers
+```{r}
+catchment_attributes <- topo_data %>%
+  left_join(land_data, by = "gauge_id") %>%
+  left_join(hydro_data, by = "gauge_id") %>%
+  left_join(clim_data, by = "gauge_id")
+```
+
+```{r}
+str(catchment_attributes)
+dim(catchment_attributes)
+```
+
+```{r}
+length(unique(catchment_attributes$gauge_id))
+```
+
+Merge to the Precip df
+
+```{r}
+precip_final_clean <- precip_final_clean %>%
+  left_join(catchment_attributes, by = "gauge_id")
+```
+
+to the PET df
+```{r}
+pet_final_clean <- pet_final_clean %>%
+  left_join(catchment_attributes, by = "gauge_id")
+```
+
+
+```{r}
+str(precip_final_clean)
+str(pet_final_clean)
+```
+
+Check missing values and consistency
+```{r}
+colSums(is.na(precip_final_clean))
+colSums(is.na(pet_final_clean))
+```
+
+```{r}
+length(unique(precip_final_clean$gauge_id))
+length(unique(pet_final_clean$gauge_id))
+```
+
+Compute dRR
+```{r}
+drr_data <- catchment_attributes %>%
+  transmute(
+    gauge_id,
+    P = p_mean,
+    PET = pet_mean,
+    Q = q_mean
+  ) %>%
+  mutate(
+    RR_obs = Q / P,
+    RR_clim = 1 - 1 / sqrt(1 + (P / PET)^2),
+    dRR = RR_obs - RR_clim
+  )
+```
+
+```{r}
+summary(drr_data$dRR)
+str(drr_data)
+```
+
+and Merge into the data sets
+```{r}
+precip_final_clean <- precip_final_clean %>%
+  left_join(drr_data, by = "gauge_id")
+```
+
+```{r}
+pet_final_clean <- pet_final_clean %>%
+  left_join(drr_data, by = "gauge_id")
+```
+
+```{r}
+names(precip_final_clean)
+names(pet_final_clean)
+```
+
+We have everything we need. We can save the files
+```{r}
+saveRDS(
+  precip_final_clean,
+  file = file.path(data_dir, "precip_final_clean.rds")
+)
+saveRDS(
+  pet_final_clean,
+  file = file.path(data_dir, "pet_final_clean.rds")
+)
+```
+
+```{r}
+file.exists(file.path(data_dir, "precip_final_clean.rds"))
+file.exists(file.path(data_dir, "pet_final_clean.rds"))
+```
+***********************************************************************************
+precip_final_clean and pet_final_clean.rds are the final dataframes that include the catchment atributes, TE computed with obsQ, TE computed with simQ from both the Benchmark and the RRMT models. They also include the NSE value for each catchment, as well as Delta TE and computed dRR
+***********************************************************************************
+
+We can start working and getting plots
+
+Model color global palette
+```{r}
+model_colors <- c(
+  # RRMT models
+  "PDM_CRES" = "lightblue",
+  "PDM_LEAK" = "blue",
+  "PDM_2PAR" = "darkblue",
+  "PEN_CRES" = "#E6550D",
+  "PEN_LEAK" = "red",
+  "PEN_2PAR" = "brown",
+
+  # Benchmark models
+  "TOPMODEL" = "#2C7FB8",
+  "ARNOVIC" = "#B35806",
+  "PRMS" = "#B8A400",
+  "SACRAMENTO" = "#7B3294"
+)
+```
+
+
+```{r}
+unique(precip_final_clean$model)
+```
+
+******************
+Violin plots of TE
+******************
+
+Define order for the plots
+```{r}
+model_order <- c(
+  "OBS",
+  "TOPMODEL", "ARNOVIC", "PRMS", "SACRAMENTO",
+  "PDM_2PAR", "PDM_CRES", "PDM_LEAK",
+  "PEN_2PAR", "PEN_CRES", "PEN_LEAK"
+)
+```
+
+
+Precipitation
+```{r}
+plot_data <- precip_final_clean %>%
+  select(gauge_id, model, ETE_model, ETE_obs) %>%
+  mutate(OBS = ETE_obs) %>%
+  pivot_longer(
+    cols = c(OBS, ETE_model),
+    names_to = "type",
+    values_to = "ETE"
+  ) %>%
+  mutate(
+    model_plot = ifelse(type == "OBS", "OBS", model),
+    model_plot = factor(model_plot, levels = model_order)
+  )
+```
+
+```{r}
+model_colors_extended <- c(
+  model_colors,
+  "OBS" = "grey70"
+)
+```
+
+
+```{r}
+p_precip_models <- ggplot(plot_data, aes(x = model_plot, y = ETE, fill = model_plot)) +
+  
+  geom_violin(trim = FALSE, alpha = 0.6, color = NA) +
+  
+  geom_boxplot(width = 0.15, alpha = 0.8) +
+  
+  stat_summary(
+    fun = mean, #the black square is the mean
+    geom = "point",
+    shape = 15,
+    size = 1.5,
+    color = "black"
+  ) +
+  
+  scale_fill_manual(values = model_colors_extended) +
+  
+  theme_minimal() +
+  labs(
+    x = "Model",
+    y = "TE(P → Q)"
+    #y = expression(TE(P %->% Q))
+  ) +
+  
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1, size = 14),
+    axis.text.y = element_text(size = 14),
+    axis.title.x = element_text(size = 16),
+    axis.title.y = element_text(size = 16),
+    legend.position = "none"
+  )
+
+p_precip_models
+```
+
+
+```{r}
+# create label dataframe
+label_df <- df_te_cor_precip %>%
+  mutate(
+    model_plot = factor(model, levels = levels(plot_data$model_plot)),
+    label = sprintf("%.2f", rho),
+    y = max(plot_data$ETE, na.rm = TRUE) * 1.05
+  )
+
+p_precip_models <- ggplot(plot_data, aes(x = model_plot, y = ETE, fill = model_plot)) +
+  
+  geom_violin(trim = FALSE, alpha = 0.6, color = NA) +
+  
+  geom_boxplot(width = 0.15, alpha = 0.8) +
+  
+  stat_summary(
+    fun = mean,
+    geom = "point",
+    shape = 15,
+    size = 1.5,
+    color = "black"
+  ) +
+  
+  # correlation labels
+  geom_text(
+    data = label_df,
+    aes(x = model_plot, y = y, label = label),
+    inherit.aes = FALSE,
+    size = 6,
+    color = "red"
+  ) +
+  
+  scale_fill_manual(values = model_colors_extended) +
+  
+  theme_minimal() +
+  
+  labs(
+    x = "Model",
+    y = "TE(P → Q)"
+  ) +
+  
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1, size = 14),
+    axis.text.y = element_text(size = 14),
+    axis.title.x = element_text(size = 16),
+    axis.title.y = element_text(size = 16),
+    legend.position = "none"
+  )
+
+p_precip_models
+```
+
+```{r}
+ggsave(
+  filename = "C:/.../figures/TE_precip_models_violin.pdf",
+  plot = p_precip_models,
+  device = cairo_pdf,
+  width = 10,
+  height = 6
+)
+```
+
+PET
+```{r}
+plot_data_pet <- pet_final_clean %>%
+  select(gauge_id, model, ETE_model, ETE_obs) %>%
+  mutate(OBS = ETE_obs) %>%
+  pivot_longer(
+    cols = c(OBS, ETE_model),
+    names_to = "type",
+    values_to = "ETE"
+  ) %>%
+  mutate(
+    model_plot = ifelse(type == "OBS", "OBS", model),
+    model_plot = factor(model_plot, levels = model_order)
+  )
+```
+
+
+```{r}
+# build label data
+label_df_pet <- df_te_cor_pet %>%
+  mutate(
+    model_plot = factor(model, levels = levels(plot_data_pet$model_plot)),
+    label = sprintf("%.2f", rho),
+    y = max(plot_data_pet$ETE, na.rm = TRUE) * 1.05
+  )
+```
+
+```{r}
+p_pet_models <- ggplot(plot_data_pet, aes(x = model_plot, y = ETE, fill = model_plot)) +
+  
+  geom_violin(trim = FALSE, alpha = 0.6, color = NA) +
+  
+  geom_boxplot(width = 0.15, alpha = 0.8) +
+  
+  stat_summary(
+    fun = mean,
+    geom = "point",
+    shape = 15,
+    size = 1.5,
+    color = "black"
+  ) +
+  
+  # correlation labels
+  geom_text(
+    data = label_df_pet,
+    aes(x = model_plot, y = y, label = label),
+    inherit.aes = FALSE,
+    size = 6,
+    color = "red"
+  ) +
+  
+  scale_fill_manual(values = model_colors_extended) +
+  
+  theme_minimal(base_size = 13) +
+  
+  labs(
+    x = "Model",
+    y = "TE(PET → Q)"
+  ) +
+  
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    axis.text.y = element_text(size = 14),
+    axis.title.x = element_text(size = 16),
+    axis.title.y = element_text(size = 16),
+    legend.position = "none"
+  )
+
+p_pet_models
+```
+
+
+```{r}
+ggsave(
+  filename = "C:/.../figures/TE_pet_models_violin.pdf",
+  plot = p_pet_models,
+  device = cairo_pdf,
+  width = 10,
+  height = 6
+)
+```
+
+******************************************************
+Violin plots of Delta TE: Delta_TE = TE(simQ)-TE(obsQ)
+******************************************************
+
+Precipitation
+```{r}
+plot_delta_precip <- precip_final_clean %>%
+  select(gauge_id, model, delta_TE) %>%
+  mutate(
+    model = factor(model, levels = model_order[-1])  # remove OBS
+  )
+```
+
+
+```{r}
+p_delta_precip <- ggplot(plot_delta_precip, aes(x = model, y = delta_TE, fill = model)) +
+  
+  geom_violin(trim = FALSE, alpha = 0.6, color = NA) +
+  
+  geom_hline(yintercept = 0, linetype = "dashed", color = "black") +
+  
+  geom_boxplot(width = 0.15, alpha = 0.8) +
+  
+  stat_summary(
+    fun = mean,
+    geom = "point",
+    shape = 15,
+    size = 2,              
+    color = "black"
+  ) +
+  
+  scale_fill_manual(values = model_colors) +
+  
+  theme_minimal(base_size = 14) +
+  
+  labs(
+    x = "Model",
+    y = expression(TE(P %->% simQ) - TE(P %->% obsQ))
+  ) +
+  
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1, size = 14),
+    axis.text.y = element_text(size = 14),
+    axis.title.x = element_text(size = 16),
+    axis.title.y = element_text(size = 16),
+    legend.position = "none"
+  )
+
+p_delta_precip
+```
+
+
+```{r}
+ggsave(
+  filename = "C:/.../figures/delta_TE_precip_models.pdf",
+  plot = p_delta_precip,
+  device = cairo_pdf,
+  width = 10,
+  height = 6
+)
+```
+
+PET
+```{r}
+plot_delta_pet <- pet_final_clean %>%
+  select(gauge_id, model, delta_TE) %>%
+  mutate(
+    model = factor(model, levels = model_order[-1])
+  )
+```
+
+
+```{r}
+p_delta_pet <- ggplot(plot_delta_pet, aes(x = model, y = delta_TE, fill = model)) +
+  
+  geom_violin(trim = FALSE, alpha = 0.6, color = NA) +
+  
+  geom_hline(yintercept = 0, linetype = "dashed", color = "black") +
+  
+  geom_boxplot(width = 0.15, alpha = 0.8) +
+  
+  stat_summary(
+    fun = mean,
+    geom = "point",
+    shape = 15,
+    size = 2,              # increased mean marker
+    color = "black"
+  ) +
+  
+  scale_fill_manual(values = model_colors) +
+  
+  theme_minimal(base_size = 14) +
+  
+  labs(
+    x = "Model",
+    y = expression(TE(PET %->% simQ) - TE(PET %->% obsQ))
+  ) +
+  
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1, size = 14),
+    axis.text.y = element_text(size = 14),
+    axis.title.x = element_text(size = 16),
+    axis.title.y = element_text(size = 16),
+    legend.position = "none"
+  )
+
+p_delta_pet
+```
+
+```{r}
+ggsave(
+  filename = "C:/.../figures/delta_TE_pet_models.pdf",
+  plot = p_delta_pet,
+  device = cairo_pdf,
+  width = 10,
+  height = 6
+)
+```
+
+
+Correlation between NSE and TE
+
+Precipitation
+
+```{r}
+df_plot <- df_plot %>%
+  mutate(model = factor(model, levels = model_order[-1])) 
+
+```
+
+```{r}
+labels <- df_plot %>%
+  group_by(model) %>%
+  summarise(
+    x = max(ETE_model, na.rm = TRUE),
+    y = 0.2,
+    rho = cor(ETE_model, NSE, method = "spearman"),
+    .groups = "drop"
+  ) %>%
+  mutate(
+    x = x - 0.05 * x,
+    label = paste0("ρ = ", round(rho, 2))
+  )
+```
+
+
+```{r}
+p_scatter_precip <- ggplot(df_plot, aes(x = ETE_model, y = NSE, color = model)) +
+  
+  geom_point(alpha = 0.6, size = 1) +
+  
+  facet_wrap(~model, ncol = 5, scales = "free_x") +
+  
+  scale_color_manual(values = model_colors) +
+  
+  geom_text(
+    data = labels,
+    aes(x = x, y = y, label = label),
+    inherit.aes = FALSE,
+    hjust = 1,
+    vjust = 0,
+    size = 4.5,
+    #fontface = "bold",
+    color = "black"
+  ) +
+  
+  coord_cartesian(ylim = c(0, 1)) +
+  
+  theme_minimal(base_size = 12) +
+  
+  labs(
+    x = "TE(P → simQ)",
+    y = "NSE"
+    #title = "Spearman correlation: ETE vs NSE (Precip)"
+  ) +
+  
+  theme(
+    legend.position = "none",
+    panel.grid = element_blank(),
+    panel.border = element_rect(color = "black", linewidth = 0.5, fill = NA),
+    panel.spacing = unit(1.2, "lines"),
+    aspect.ratio = 1,
+    strip.background = element_blank(),
+    strip.text = element_text(size = 14, face = "bold"),
+    
+    axis.title.x = element_text(size = 16),
+    axis.title.y = element_text(size = 16)
+  )
+
+p_scatter_precip
+```
+
+
+```{r}
+ggsave(
+  filename = "C:/.../figures/scatter_TE_NSE_precip.pdf",
+  plot = p_scatter_precip,
+  device = cairo_pdf,
+  width = 14,
+  height = 10
+)
+```
+
+PET
+```{r}
+df_plot_pet <- pet_final_clean %>%
+  select(model, ETE_model, NSE) %>%
+  filter(!is.na(NSE)) %>%
+  mutate(model = factor(model, levels = model_order[-1]))
+```
+
+```{r}
+labels_pet <- df_plot_pet %>%
+  group_by(model) %>%
+  summarise(
+    x = max(ETE_model, na.rm = TRUE),
+    y = 0.2,
+    rho = cor(ETE_model, NSE, method = "spearman"),
+    .groups = "drop"
+  ) %>%
+  mutate(
+    x = x - 0.05 * x,
+    label = paste0("ρ = ", round(rho, 2))
+  )
+```
+
+```{r}
+p_scatter_pet <- ggplot(df_plot_pet, aes(x = ETE_model, y = NSE, color = model)) +
+  
+  geom_point(alpha = 0.6, size = 1) +
+  
+  facet_wrap(~model, ncol = 5, scales = "free_x") +
+  
+  scale_color_manual(values = model_colors) +
+  
+  geom_text(
+    data = labels_pet,
+    aes(x = x, y = y, label = label),
+    inherit.aes = FALSE,
+    hjust = 1,
+    vjust = 0,
+    size = 4.5,
+    color = "black"
+  ) +
+  
+  coord_cartesian(ylim = c(0, 1)) +
+  
+  theme_minimal(base_size = 12) +
+  
+  labs(
+    x = "TE(PET → simQ)",
+    y = "NSE",
+    #title = "Spearman correlation: ETE vs NSE (PET)"
+  ) +
+  
+  theme(
+    legend.position = "none",
+    panel.grid = element_blank(),
+    panel.border = element_rect(color = "black", linewidth = 0.5, fill = NA),
+    panel.spacing = unit(1.2, "lines"),
+    aspect.ratio = 1,
+    strip.background = element_blank(),
+    strip.text = element_text(size = 14, face = "bold"),
+    axis.title.x = element_text(size = 16),
+    axis.title.y = element_text(size = 16)
+  )
+p_scatter_pet
+```
+
+```{r}
+ggsave(
+  filename = "C:/.../figures/scatter_TE_NSE_pet.pdf",
+  plot = p_scatter_pet,
+  device = cairo_pdf,
+  width = 14,
+  height = 10
+)
+```
+
+
+****************************************
+TE vs catchment attributes across models
+****************************************
+
+One driver & one atribute, as a test
+```{r}
+df_bfi_precip <- precip_final_clean %>%
+  select(gauge_id, model, ETE_model, baseflow_index) %>%
+  filter(!is.na(baseflow_index)) %>%
+  mutate(model = factor(model, levels = model_order[-1]))
+```
+
+```{r}
+labels_bfi <- df_bfi_precip %>%
+  group_by(model) %>%
+  summarise(
+    x = 0.6,
+    y = 0.15,
+    rho = cor(ETE_model, baseflow_index, method = "spearman"),
+    .groups = "drop"
+  ) %>%
+  mutate(
+    label = paste0("ρ = ", round(rho, 2)),
+    model = factor(model, levels = model_order[-1])
+  )
+```
+
+```{r}
+ggplot(df_bfi_precip, aes(x = baseflow_index, y = ETE_model, color = model)) +
+  
+  geom_point(alpha = 0.5, size = 1) +
+  
+  facet_wrap(~model, ncol = 5) +
+  
+  scale_color_manual(values = model_colors) +
+  
+  geom_text(
+    data = labels_bfi,
+    aes(x = x, y = y, label = label),
+    inherit.aes = FALSE,
+    hjust = 0,
+    vjust = 1,
+    size = 3,
+    color = "black"
+  ) +
+  
+  theme_minimal() +
+  
+  labs(
+    x = "Baseflow Index (BFI)",
+    y = "ETE (model)",
+    title = "ETE vs Baseflow Index (Precip driver)"
+  ) +
+  
+  theme(legend.position = "none")
+```
+
+##############################
+For all attributes of interest
+##############################
+
+Generic data preparation function
+
+```{r}
+prepare_data <- function(df, x_var, filter_expr = NULL) {
+  
+  df_models <- df %>%
+    select(gauge_id, model, {{x_var}}, ETE_model, delta_TE) %>%
+    filter(!is.na({{x_var}}))
+  
+  df_obs <- df %>%
+    select(gauge_id, {{x_var}}, ETE_obs) %>%
+    distinct()
+  
+  if (!is.null(filter_expr)) {
+    df_models <- df_models %>% filter({{filter_expr}})
+    df_obs <- df_obs %>% filter({{filter_expr}})
+  }
+  
+  df_models <- df_models %>%
+    mutate(model = factor(model, levels = model_order[-1]))
+  
+  list(models = df_models, obs = df_obs)
+}
+```
+
+Generic Spearman correlation computation function
+
+```{r}
+compute_labels <- function(df_models, df_obs, x_var,
+                           position = c("top_right", "top_left")) {
+  
+  position <- match.arg(position)
+  
+  # shared y position (based on OBS only)
+  y_pos <- max(df_obs$ETE_obs, na.rm = TRUE) -
+    0.15 * (
+      max(df_obs$ETE_obs, na.rm = TRUE) -
+      min(df_obs$ETE_obs, na.rm = TRUE)
+    )
+  
+  # x-range (for deterministic offsets)
+  x_min <- min(df_models[[rlang::as_name(rlang::ensym(x_var))]], na.rm = TRUE)
+  x_max <- max(df_models[[rlang::as_name(rlang::ensym(x_var))]], na.rm = TRUE)
+  x_rng <- x_max - x_min
+  
+  x_pos <- if (position == "top_right") {
+    x_max - 0.05 * x_rng
+  } else {
+    x_min + 0.45 * x_rng   
+  }
+  
+  df_models %>%
+    group_by(model) %>%
+    summarise(
+      rho = cor(ETE_model, {{x_var}}, method = "spearman"),
+      x = x_pos,
+      y = y_pos,
+      .groups = "drop"
+    ) %>%
+    mutate(
+      label = paste0("ρ = ", round(rho, 2))
+    )
+}
+```
+
+Generic plotting function
+
+```{r}
+plot_te_vs_attribute <- function(df_models, df_obs, labels,
+                                x_var_name,
+                                driver = c("precip", "pet"),
+                                color_mode = c("model", "delta")) {
+  
+  driver <- match.arg(driver)
+  color_mode <- match.arg(color_mode)
+  
+  y_lab <- if (driver == "precip") {
+    "TE(P → Q)"
+  } else {
+    "TE(PET → Q)"
+  }
+  
+  p <- ggplot() +
+    
+    geom_point(
+      data = df_obs,
+      aes(x = .data[[x_var_name]], y = ETE_obs),
+      color = "grey70",
+      alpha = 0.4,
+      size = 1
+    ) +
+    
+    facet_wrap(~model, ncol = 5, scales = "free_x") +
+    
+    labs(x = x_var_name, y = y_lab)
+  
+  # MODEL layer
+  if (color_mode == "model") {
+    
+    p <- p +
+      geom_point(
+        data = df_models,
+        aes(x = .data[[x_var_name]], y = ETE_model, color = model),
+        alpha = 0.6,
+        size = 1
+      ) +
+      
+      scale_color_manual(values = model_colors) +
+      guides(color = "none")
+      
+      #scale_color_manual(values = model_colors) +
+      #theme(legend.position = "none")
+    
+  } else {
+    
+    max_abs <- max(abs(df_models$delta_TE), na.rm = TRUE)
+    
+    p <- p +
+      geom_point(
+        data = df_models,
+        aes(x = .data[[x_var_name]], y = ETE_model, color = delta_TE),
+        alpha = 0.7,
+        size = 1
+      ) +
+      scale_color_stepsn(
+        colors = c("#2166AC","#67A9CF","#D1E5F0",
+                   "#FDDBC7","#EF8A62","#B2182B"),
+        limits = c(-max_abs, max_abs)
+      ) +
+      labs(color = "ΔTE") +
+      theme(legend.position = "bottom")
+  }
+  
+  p +
+  geom_text(
+    data = labels,
+    aes(x = x, y = y, label = label),
+    inherit.aes = FALSE,
+    hjust = 1,
+    vjust = 0,
+    size = 6.5,              
+    color = "black",
+    fontface = "bold"
+  ) +
+  
+  theme_minimal(base_size = 14) +
+  
+  theme(
+    panel.grid = element_blank(),
+    panel.border = element_rect(color = "black", fill = NA, linewidth = 0.5),
+    panel.spacing = unit(1.2, "lines"),
+    
+    aspect.ratio = 1,
+    
+    strip.background = element_blank(),
+    strip.text = element_text(size = 18, face = "bold"),  
+    
+    axis.title.x = element_text(size = 18),
+    axis.title.y = element_text(size = 18),
+    
+    axis.text.x = element_text(size = 18),   
+    axis.text.y = element_text(size = 18),   
+    
+    legend.title = element_text(size = 18),  
+    legend.text = element_text(size = 18)    
+  )
+ 
+  #+    guides(color = "none")
+}
+```
+
+****
+BFI 
+****
+
+with P as driver
+```{r}
+data <- prepare_data(precip_final_clean, baseflow_index)
+
+labels <- compute_labels(
+  data$models,
+  data$obs,
+  baseflow_index,
+  position = "top_right"
+)
+
+p_bfi_precip <- plot_te_vs_attribute(
+  data$models,
+  data$obs,
+  labels,
+  x_var_name = "baseflow_index",
+  driver = "precip",
+  color_mode = "model"
+)
+
+p_bfi_precip
+```
+
+
+```{r}
+ggsave(
+  filename = "C:/.../figures/TE_BFI_precip.pdf",
+  plot = p_bfi_precip,
+  device = cairo_pdf,
+  width = 14,
+  height = 10
+)
+```
+
+with PET as driver
+
+```{r}
+data_pet <- prepare_data(pet_final_clean, baseflow_index)
+
+labels_pet <- compute_labels(
+  data_pet$models,
+  data_pet$obs,
+  baseflow_index,
+  position = "top_right"
+)
+
+p_bfi_pet <- plot_te_vs_attribute(
+  data_pet$models,
+  data_pet$obs,
+  labels_pet,
+  x_var_name = "baseflow_index",
+  driver = "pet",
+  color_mode = "model"
+)
+
+p_bfi_pet
+```
+
+```{r}
+ggsave(
+  filename = "C:/.../figures/TE_BFI_pet.pdf",
+  plot = p_bfi_pet,
+  device = cairo_pdf,
+  width = 14,
+  height = 10
+)
+```
+
+
+############
+Runoff Ratio
+############
+
+Filter unrealistic values
+```{r}
+filter_range <- function(df, var, min_val, max_val) {
+  df %>%
+    filter(dplyr::between(.data[[var]], min_val, max_val))
+}
+```
+
+```{r}
+precip_rr <- filter_range(precip_final_clean, "runoff_ratio", 0, 1)
+pet_rr    <- filter_range(pet_final_clean, "runoff_ratio", 0, 1)
+```
+
+with P as a driver
+```{r}
+data_rr_precip <- prepare_data(precip_rr, runoff_ratio)
+
+labels_rr_precip <- compute_labels(
+  data_rr_precip$models,
+  data_rr_precip$obs,
+  runoff_ratio,
+  position = "top_left"
+)
+
+p_rr_precip <- plot_te_vs_attribute(
+  data_rr_precip$models,
+  data_rr_precip$obs,
+  labels_rr_precip,
+  x_var_name = "runoff_ratio",
+  driver = "precip",
+  color_mode = "model"
+)
+
+p_rr_precip
+```
+
+```{r}
+ggsave(
+  filename = "C:/.../figures/TE_runoff_ratio_precip.pdf",
+  plot = p_rr_precip,
+  device = cairo_pdf,
+  width = 14,
+  height = 10
+)
+```
+
+with PET as driver
+
+```{r}
+data_rr_pet <- prepare_data(pet_rr, runoff_ratio)
+
+labels_rr_pet <- compute_labels(
+  data_rr_pet$models,
+  data_rr_pet$obs,
+  runoff_ratio,
+  position = "top_left"
+)
+
+p_rr_pet <- plot_te_vs_attribute(
+  data_rr_pet$models,
+  data_rr_pet$obs,
+  labels_rr_pet,
+  x_var_name = "runoff_ratio",
+  driver = "pet",
+  color_mode = "model"
+)
+
+p_rr_pet
+```
+
+```{r}
+ggsave(
+  filename = "C:/.../figures/TE_runoff_ratio_pet.pdf",
+  
+  plot = p_rr_pet,
+  device = cairo_pdf,
+  width = 14,
+  height = 10
+)
+```
+
+####
+dRR
+####
+
+```{r}
+precip_drr <- filter_range(precip_final_clean, "dRR", -0.7, 0.7)
+
+pet_drr    <- filter_range(pet_final_clean, "dRR", -0.7, 0.7)
+```
+
+with P as a driver
+```{r}
+data_drr_precip <- prepare_data(precip_drr, dRR)
+
+labels_drr_precip <- compute_labels(
+  data_drr_precip$models,
+  data_drr_precip$obs,
+  dRR,
+  position = "top_right"
+)
+
+p_drr_precip <- plot_te_vs_attribute(
+  data_drr_precip$models,
+  data_drr_precip$obs,
+  labels_drr_precip,
+  x_var_name = "dRR",
+  driver = "precip",
+  color_mode = "model"
+)
+
+p_drr_precip
+```
+
+
+```{r}
+ggsave(
+  filename = "C:/.../figures/TE_dRR_precip.pdf",
+  plot = p_drr_precip,
+  device = cairo_pdf,
+  width = 14,
+  height = 10
+)
+```
+
+with PET as a driver
+```{r}
+data_drr_pet <- prepare_data(pet_drr, dRR)
+
+labels_drr_pet <- compute_labels(
+  data_drr_pet$models,
+  data_drr_pet$obs,
+  dRR,
+  position = "top_right"   
+)
+
+p_drr_pet <- plot_te_vs_attribute(
+  data_drr_pet$models,
+  data_drr_pet$obs,
+  labels_drr_pet,
+  x_var_name = "dRR",
+  driver = "pet",
+  color_mode = "model"
+)
+
+p_drr_pet
+```
+
+```{r}
+ggsave(
+  filename = "C:/.../figures/TE_dRR_pet.pdf",
+  plot = p_drr_pet,
+  device = cairo_pdf,
+  width = 14,
+  height = 10
+)
+```
+
+
+************
+slope of FDC
+************
+
+with P as driver
+```{r}
+data_fdc_precip <- prepare_data(precip_final_clean, slope_fdc)
+
+labels_fdc_precip <- compute_labels(
+  data_fdc_precip$models,
+  data_fdc_precip$obs,
+  slope_fdc,
+  position = "top_left"
+)
+
+p_fdc_precip <- plot_te_vs_attribute(
+  data_fdc_precip$models,
+  data_fdc_precip$obs,
+  labels_fdc_precip,
+  x_var_name = "slope_fdc",
+  driver = "precip",
+  color_mode = "model"
+)
+
+p_fdc_precip
+```
+
+```{r}
+ggsave(
+  filename = "C:/Users/.../figures/TE_slopeFDC_precip.pdf",
+  plot = p_fdc_precip,
+  device = cairo_pdf,
+  width = 14,
+  height = 10
+)
+```
+
+
+with PET as a driver
+```{r}
+data_fdc_pet <- prepare_data(pet_final_clean, slope_fdc)
+
+labels_fdc_pet <- compute_labels(
+  data_fdc_pet$models,
+  data_fdc_pet$obs,
+  slope_fdc,
+  position = "top_left"
+)
+
+p_fdc_pet <- plot_te_vs_attribute(
+  data_fdc_pet$models,
+  data_fdc_pet$obs,
+  labels_fdc_pet,
+  x_var_name = "slope_fdc",
+  driver = "pet",
+  color_mode = "model"
+)
+
+p_fdc_pet
+```
+
+```{r}
+ggsave(
+  filename = "C:/.../figures/TE_slopeFDC_pet.pdf",
+  plot = p_fdc_pet,
+  device = cairo_pdf,
+  width = 14,
+  height = 10
+)
+```
+
+
+*************************************
+Correlation of delta TE across models
+*************************************
+
+```{r}
+make_delta_wide <- function(df) {
+  df %>%
+    select(gauge_id, model, delta_TE) %>%
+    distinct() %>%
+    pivot_wider(
+      names_from = model,
+      values_from = delta_TE
+    )
+}
+```
+
+Correlation matrix
+```{r}
+compute_delta_cor <- function(df_wide) {
+  cor(
+    df_wide %>% select(-gauge_id),
+    use = "pairwise.complete.obs",
+    method = "spearman"
+  )
+}
+```
+
+Convert to long format
+```{r}
+delta_cor_to_long <- function(cor_mat, model_order) {
+  as.data.frame(cor_mat) %>%
+    tibble::rownames_to_column("Var1") %>%
+    pivot_longer(-Var1, names_to = "Var2", values_to = "value") %>%
+    filter(match(Var1, colnames(cor_mat)) >= match(Var2, colnames(cor_mat))) %>%
+    mutate(
+      Var1 = factor(Var1, levels = model_order[-1]),
+      Var2 = factor(Var2, levels = model_order[-1])
+    )
+}
+```
+
+For P as driver
+```{r}
+df_delta <- make_delta_wide(precip_final_clean)
+
+delta_cor <- compute_delta_cor(df_delta)
+
+delta_cor_ladder <- delta_cor_to_long(delta_cor, model_order)
+```
+
+```{r}
+all_values <- c(delta_cor_ladder$value, delta_cor_ladder_pet$value)
+
+global_range <- range(all_values, na.rm = TRUE)
+global_mid <- mean(global_range)
+```
+
+
+```{r}
+p_delta_precip <- ggplot(delta_cor_ladder, aes(Var2, Var1, fill = value)) +
+  
+  geom_tile(color = "white") +
+  
+  scale_fill_gradient2(
+    low = "#2166AC",
+    mid = "white",
+    high = "#B2182B",
+    midpoint = global_mid,
+    limits = global_range,
+    oob = scales::squish
+  ) +
+  
+  labs(
+    x = "",
+    y = "",
+    fill = "Spearman ρ"
+  ) +
+  
+  guides(fill = guide_colorbar(
+    barwidth = 1.2,
+    barheight = 8,
+    title.position = "top"
+  )) +
+  
+  theme_minimal(base_size = 12) +
+  
+  theme(
+    
+    panel.grid = element_blank(),
+    
+    axis.text.x = element_text(
+      size = 13,
+      angle = 45,
+      hjust = 1,
+      face = "bold"
+    ),
+    
+    axis.text.y = element_text(
+      size = 13,
+      face = "bold"
+    ),
+    
+    legend.title = element_text(size = 14),
+    legend.text = element_text(size = 12)
+  )
+
+p_delta_precip
+```
+
+
+
+```{r}
+ggsave(
+  filename = "C:/.../figures/DeltaTE_corr_precip.pdf",
+  plot = p_delta_precip,
+  device = cairo_pdf,
+  width = 10,
+  height = 8
+)
+```
+
+with PET as driver
+```{r}
+df_delta_pet <- make_delta_wide(pet_final_clean)
+
+delta_cor_pet <- compute_delta_cor(df_delta_pet)
+
+delta_cor_ladder_pet <- delta_cor_to_long(delta_cor_pet, model_order)
+```
+
+
+```{r}
+p_delta_pet <- ggplot(delta_cor_ladder_pet, aes(Var2, Var1, fill = value)) +
+  
+  geom_tile(color = "white") +
+  
+  scale_fill_gradient2(
+    low = "#2166AC",
+    mid = "white",
+    high = "#B2182B",
+    midpoint = global_mid,
+    limits = global_range,
+    oob = scales::squish
+  ) +
+  
+  labs(
+    x = "",
+    y = "",
+    fill = "Spearman ρ"
+  ) +
+  
+  guides(fill = guide_colorbar(
+    barwidth = 1.2,
+    barheight = 8,
+    title.position = "top"
+  )) +
+  
+  theme_minimal(base_size = 12) +
+  
+  theme(
+    
+    panel.grid = element_blank(),
+    
+    # x-axis model names
+    axis.text.x = element_text(
+      size = 13,
+      angle = 45,
+      hjust = 1,
+      face = "bold"
+    ),
+    
+    # y-axis model names
+    axis.text.y = element_text(
+      size = 13,
+      face = "bold"
+    ),
+    
+    # legend
+    legend.title = element_text(size = 14),
+    legend.text = element_text(size = 12),
+    
+    legend.key.height = unit(1.2, "cm")
+  )
+
+p_delta_pet
+```
+
+
+```{r}
+ggsave(
+  filename = "C:/.../figures/DeltaTE_corr_pet.pdf",
+  plot = p_delta_pet,
+  device = cairo_pdf,
+  width = 10,
+  height = 8
+)
+```
+
+
+********************************************************
+Correlation of TE(P->obsQ) and TE(P->simQ) across models
+********************************************************
+
+```{r}
+df_te_cor_precip <- precip_final_clean %>%
+  filter(!is.na(ETE_model), !is.na(ETE_obs)) %>%
+  group_by(model) %>%
+  summarise(
+    rho = cor(ETE_model, ETE_obs, method = "spearman"),
+    .groups = "drop"
+  )
+```
+
+```{r}
+df_te_cor_precip <- df_te_cor_precip %>%
+  mutate(model = factor(model, levels = model[order(rho)]))
+```
+
+```{r}
+p_te_cor_precip <- ggplot(df_te_cor_precip, aes(x = model, y = rho, fill = model)) +
+  
+  geom_col(width = 0.7) +
+  
+  scale_fill_manual(values = model_colors) +
+  
+  scale_y_continuous(
+    limits = c(0, 1),
+    breaks = seq(0, 1, 0.2),
+    expand = expansion(mult = c(0, 0.02))
+  ) +
+
+  theme_minimal(base_size = 12) +
+  
+  labs(
+    x = "",
+    y = expression("Spearman coefficient ρ") 
+    #title = "TE model fidelity to observations (Precipitation)"
+  ) +
+  
+  theme(
+    legend.position = "none",
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    panel.grid.major.y = element_line(color = "grey85", linewidth = 0.4),
+    panel.grid.major.x = element_blank(),
+    panel.grid.minor = element_blank()
+  )
+  
+p_te_cor_precip
+```
+
+
+Correlation of TE(PET->obsQ) and TE(PET->simQ) across models
+
+```{r}
+df_te_cor_pet <- pet_final_clean %>%
+  filter(!is.na(ETE_model), !is.na(ETE_obs)) %>%
+  group_by(model) %>%
+  summarise(
+    rho = cor(ETE_model, ETE_obs, method = "spearman"),
+    .groups = "drop"
+  ) %>%
+  arrange(rho) %>%   # ascending order
+  mutate(model = factor(model, levels = model))
+```
+
+```{r}
+p_te_cor_pet <- ggplot(df_te_cor_pet, aes(x = model, y = rho, fill = model)) +
+  
+  geom_col(width = 0.7) +
+  
+  scale_fill_manual(values = model_colors) +
+  
+  scale_y_continuous(
+    limits = c(0, 1),
+    breaks = seq(0, 1, 0.2),
+    expand = expansion(mult = c(0, 0.02))
+  ) +
+  
+  theme_minimal(base_size = 12) +
+  
+  labs(
+    x = "",
+    y = expression("Spearman coefficient ρ")
+    # title = "TE model fidelity to observations (PET)"
+  ) +
+  
+  theme(
+    legend.position = "none",
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    panel.grid.major.y = element_line(color = "grey85", linewidth = 0.4),
+    panel.grid.major.x = element_blank(),
+    panel.grid.minor = element_blank()
+  )
+
+p_te_cor_pet
+```
+
+
+********************************************************
+Scatter plots of observed TE and hydrological attributes
+********************************************************
+
+filtering
+```{r}
+precip_clean <- precip_final_clean %>%
+  filter(runoff_ratio >= 0, runoff_ratio <= 1) %>%
+  filter(Q5 <= quantile(Q5, 0.95, na.rm = TRUE))
+```
+
+```{r}
+pet_clean <- pet_final_clean %>%
+  filter(runoff_ratio >= 0, runoff_ratio <= 1) %>%
+  filter(Q5 <= quantile(Q5, 0.95, na.rm = TRUE))
+```
+
+Hydrological variables
+```{r}
+hydro_vars <- c(
+  "runoff_ratio",
+  "q_mean",
+  "slope_fdc",
+  "baseflow_index",
+  "Q5",
+  "Q95"
+)
+```
+
+Label positions
+```{r}
+label_positions_precip <- list(
+  runoff_ratio   = c(x = 0.22, y = 0.18),
+  q_mean         = c(x = 5,    y = 0.05),
+  slope_fdc      = c(x = 0.9, y = 0.18),
+  baseflow_index = c(x = 0.6, y = 0.2),
+  Q5             = c(x = 0.52,    y = 0.22),
+  Q95            = c(x = 20,   y = 0.05)
+)
+
+label_positions_pet <- list(
+  runoff_ratio   = c(x = 0.22, y = 0.035),
+  q_mean         = c(x = 5,    y = 0.03),
+  slope_fdc      = c(x = 0.9, y = 0.03),
+  baseflow_index = c(x = 0.65, y = 0.03),
+  Q5             = c(x = 0.48,    y = 0.038),
+  Q95            = c(x = 20,   y = 0.03)
+)
+```
+
+```{r}
+df_long <- bind_rows(
+  precip_clean %>%
+    select(ETE_obs, all_of(hydro_vars)) %>%
+    pivot_longer(all_of(hydro_vars),
+                 names_to = "variable",
+                 values_to = "value") %>%
+    mutate(driver = "precip"),
+  
+  pet_clean %>%
+    select(ETE_obs, all_of(hydro_vars)) %>%
+    pivot_longer(all_of(hydro_vars),
+                 names_to = "variable",
+                 values_to = "value") %>%
+    mutate(driver = "pet")
+)
+```
+
+
+```{r}
+labels <- bind_rows(
+  
+  # precipitation
+  do.call(rbind, lapply(hydro_vars, function(v) {
+    pos <- label_positions_precip[[v]]
+    
+    data.frame(
+      driver = "precip",
+      variable = v,
+      rho = cor(precip_clean[[v]], precip_clean$ETE_obs,
+                method = "spearman", use = "complete.obs"),
+      x = pos["x"],
+      y = pos["y"]
+    )
+  })),
+  
+  # PET
+  do.call(rbind, lapply(hydro_vars, function(v) {
+    pos <- label_positions_pet[[v]]
+    
+    data.frame(
+      driver = "pet",
+      variable = v,
+      rho = cor(pet_clean[[v]], pet_clean$ETE_obs,
+                method = "spearman", use = "complete.obs"),
+      x = pos["x"],
+      y = pos["y"]
+    )
+  }))
+) %>%
+  mutate(label = paste0(round(rho, 2)))
+```
+
+```{r}
+labels <- labels %>%
+  mutate(rho_sign = ifelse(rho >= 0, "positive", "negative"))
+```
+
+```{r}
+rho_colors <- c(
+  positive = "red",
+  negative = "blue"
+)
+```
+
+
+```{r}
+df_long <- df_long %>%
+  mutate(driver_label = case_when(
+    driver == "precip" ~ "TE (P → Q)",
+    driver == "pet"    ~ "TE (PET → Q)"
+  ))
+
+labels <- labels %>%
+  mutate(driver_label = case_when(
+    driver == "precip" ~ "TE (P → Q)",
+    driver == "pet"    ~ "TE (PET → Q)"
+  ))
+
+```
+
+```{r}
+df_long <- df_long %>%
+  mutate(variable_label = case_when(
+    variable == "runoff_ratio"    ~ "Runoff ratio [-]",
+    variable == "q_mean"          ~ "Q mean [mm/day]",
+    variable == "slope_fdc"       ~ "Slope FDC [-]",
+    variable == "baseflow_index"  ~ "BFI [-]",
+    variable == "Q5"              ~ "Q5 [mm/day]",
+    variable == "Q95"             ~ "Q95 [mm/day]"
+  ))
+```
+
+```{r}
+labels <- labels %>%
+  mutate(variable_label = case_when(
+    variable == "runoff_ratio"    ~ "Runoff ratio [-]",
+    variable == "q_mean"          ~ "Q mean [mm/day]",
+    variable == "slope_fdc"       ~ "Slope FDC [-]",
+    variable == "baseflow_index"  ~ "BFI [-]",
+    variable == "Q5"              ~ "Q5 [mm/day]",
+    variable == "Q95"             ~ "Q95 [mm/day]"
+  ))
+```
+
+
+```{r}
+p_obs_te_hydro <- ggplot(df_long, aes(x = value, y = ETE_obs)) +
+  
+  geom_point(color = "black", alpha = 0.25, size = 0.8) +
+  
+  geom_text(
+    data = labels,
+    aes(x = x, y = y, label = label),
+    color = ifelse(labels$rho_sign == "positive", "red", "blue"),
+    inherit.aes = FALSE,
+    hjust = 0,
+    vjust = 1,
+    size = 6.5,
+    fontface = "bold"
+  ) +
+  
+  facet_grid(
+    driver_label ~ variable_label,
+    scales = "free",
+    switch = "y"
+  ) +
+  
+  scale_x_continuous(
+    breaks = scales::pretty_breaks(3)  
+  ) +
+  
+  labs(
+    x = "",
+    y = NULL
+  ) +
+  
+  theme_classic() +
+  theme(
+    panel.grid = element_blank(),
+    panel.border = element_rect(color = "black", fill = NA, linewidth = 0.5),
+    panel.spacing = unit(1.2, "lines"),
+    
+    strip.background = element_blank(),
+    strip.placement = "outside",
+    
+    strip.text.y.left = element_text(
+      face = "bold",
+      size = 18
+    ),
+    
+    strip.text.x = element_text(
+      face = "bold",
+      size = 18
+    ),
+    
+    axis.title.x = element_text(size = 18),
+    axis.title.y = element_text(size = 18),
+    
+    axis.text.x = element_text(size = 14),
+    axis.text.y = element_text(size = 14),
+    
+    aspect.ratio = 1
+  )
+
+p_obs_te_hydro
+```
+
+```{r}
+ggsave(
+  filename = "C:/.../figures/ObsTE_hydrological_attributes.pdf",
+  
+  plot = p_obs_te_hydro,
+  
+  device = cairo_pdf,
+  
+  width = 16,
+  height = 7
+)
+```
+
+Climatic attributes
+
+```{r}
+clim_vars <- c(
+  "p_mean",
+  "pet_mean",
+  "aridity",
+  "high_prec_freq",
+  "low_prec_freq"
+)
+```
+
+label positions
+```{r}
+label_positions_precip <- list(
+  p_mean            = c(x = 6,  y = 0.05),
+  pet_mean          = c(x = 1.35,  y = 0.2),
+  aridity           = c(x = 0.7,  y = 0.2),
+  high_prec_freq    = c(x = 15, y = 0.2),
+  low_prec_freq     = c(x = 210, y = 0.2)
+)
+
+label_positions_pet <- list(
+  p_mean            = c(x = 7,  y = 0.03),
+  pet_mean          = c(x = 1.35,  y = 0.038),
+  aridity           = c(x = 0.7,  y = 0.04),
+  high_prec_freq    = c(x = 15, y = 0.04),
+  low_prec_freq     = c(x = 210, y = 0.038)
+)
+```
+
+build df
+```{r}
+df_long_clim <- bind_rows(
+  precip_clean %>%
+    select(ETE_obs, all_of(clim_vars)) %>%
+    pivot_longer(all_of(clim_vars),
+                 names_to = "variable",
+                 values_to = "value") %>%
+    mutate(driver = "precip"),
+  
+  pet_clean %>%
+    select(ETE_obs, all_of(clim_vars)) %>%
+    pivot_longer(all_of(clim_vars),
+                 names_to = "variable",
+                 values_to = "value") %>%
+    mutate(driver = "pet")
+)
+```
+
+build labels
+```{r}
+labels_clim <- bind_rows(
+  
+  do.call(rbind, lapply(clim_vars, function(v) {
+    pos <- label_positions_precip[[v]]
+    
+    data.frame(
+      driver = "precip",
+      variable = v,
+      rho = cor(precip_clean[[v]], precip_clean$ETE_obs,
+                method = "spearman", use = "complete.obs"),
+      x = pos["x"],
+      y = pos["y"]
+    )
+  })),
+  
+  do.call(rbind, lapply(clim_vars, function(v) {
+    pos <- label_positions_pet[[v]]
+    
+    data.frame(
+      driver = "pet",
+      variable = v,
+      rho = cor(pet_clean[[v]], pet_clean$ETE_obs,
+                method = "spearman", use = "complete.obs"),
+      x = pos["x"],
+      y = pos["y"]
+    )
+  }))
+) %>%
+  mutate(label = paste0(round(rho, 2)))
+```
+
+Drivers labels + sign
+```{r}
+df_long_clim <- df_long_clim %>%
+  mutate(driver_label = case_when(
+    driver == "precip" ~ "TE (P → Q)",
+    driver == "pet"    ~ "TE (PET → Q)"
+  ))
+
+labels_clim <- labels_clim %>%
+  mutate(
+    driver_label = case_when(
+      driver == "precip" ~ "TE (P → Q)",
+      driver == "pet"    ~ "TE (PET → Q)"
+    ),
+    rho_sign = ifelse(rho >= 0, "positive", "negative")
+  )
+```
+
+Variable units
+```{r}
+df_long_clim <- df_long_clim %>%
+  mutate(variable_label = case_when(
+    variable == "p_mean"         ~ "P mean [mm/day]",
+    variable == "pet_mean"       ~ "PET mean [mm/day]",
+    variable == "aridity"        ~ "Aridity [-]",
+    variable == "high_prec_freq" ~ "High precip\nfrequency [days/yr]",
+    variable == "low_prec_freq"  ~ "Low precip\nfrequency [days/yr]"
+  ))
+
+labels_clim <- labels_clim %>%
+  mutate(variable_label = case_when(
+    variable == "p_mean"         ~ "P mean [mm/day]",
+    variable == "pet_mean"       ~ "PET mean [mm/day]",
+    variable == "aridity"        ~ "Aridity [-]",
+    variable == "high_prec_freq" ~ "High precip\nfrequency [days/yr]",
+    variable == "low_prec_freq"  ~ "Low precip\nfrequency [days/yr]"
+  ))
+```
+
+Plot
+
+```{r}
+p_obs_te_clim <- ggplot(df_long_clim, aes(x = value, y = ETE_obs)) +
+  
+  geom_point(
+    color = "black",
+    alpha = 0.25,
+    size = 0.8
+  ) +
+  
+  geom_text(
+    data = labels_clim,
+    aes(x = x, y = y, label = label),
+    color = ifelse(labels_clim$rho_sign == "positive", "red", "blue"),
+    inherit.aes = FALSE,
+    hjust = 0,
+    vjust = 1,
+    size = 6.5,
+    fontface = "bold"
+  ) +
+  
+  facet_grid(
+    driver_label ~ variable_label,
+    scales = "free",
+    switch = "y"
+  ) +
+  
+  scale_x_continuous(
+    breaks = scales::pretty_breaks(3)
+  ) +
+  
+  labs(
+    x = "",
+    y = NULL
+  ) +
+  
+  theme_classic() +
+  
+  theme(
+    panel.grid = element_blank(),
+    
+    panel.border = element_rect(
+      color = "black",
+      fill = NA,
+      linewidth = 0.5
+    ),
+    
+    panel.spacing = unit(1.2, "lines"),
+    
+    strip.background = element_blank(),
+    strip.placement = "outside",
+    
+    strip.text.y.left = element_text(
+      face = "bold",
+      size = 18
+    ),
+    
+    strip.text.x = element_text(
+      face = "bold",
+      size = 18
+    ),
+    
+    axis.title.x = element_text(size = 18),
+    axis.title.y = element_text(size = 18),
+    axis.text.x = element_text(size = 14),
+    axis.text.y = element_text(size = 14),
+    
+    aspect.ratio = 1
+  )
+
+p_obs_te_clim
+```
+
+```{r}
+ggsave(
+  filename = "C:/.../figures/ObsTE_climatic_attributes.pdf",
+  
+  plot = p_obs_te_clim,
+  
+  device = cairo_pdf,
+  
+  width = 16,
+  height = 7
+)
+```
+
+Topographic variables
+```{r}
+precip_clean_topo <- precip_clean %>%
+  filter(elev_min <= quantile(elev_min, 0.99, na.rm = TRUE))
+
+pet_clean_topo <- pet_clean %>%
+  filter(elev_min <= quantile(elev_min, 0.99, na.rm = TRUE))
+```
+
+```{r}
+topo_vars <- c(
+  "dpsbar",
+  "elev_mean",
+  "elev_min",
+  "elev_max"
+)
+```
+
+```{r}
+topo_order <- c(
+  "dpsbar",
+  "elev_mean",
+  "elev_min",
+  "elev_max"
+)
+```
+
+```{r}
+label_positions_precip <- list(
+  dpsbar     = c(x = 250, y = 0.05),
+  elev_mean  = c(x = 480, y = 0.2),
+  elev_min   = c(x = 200, y = 0.2),
+  elev_max   = c(x = 100, y = 0.2)
+)
+
+label_positions_pet <- list(
+  dpsbar     = c(x = 200, y = 0.03),
+  elev_mean  = c(x = 470, y = 0.035),
+  elev_min   = c(x = 220, y = 0.035),
+  elev_max   = c(x = 1050, y = 0.035)
+)
+```
+
+```{r}
+df_long_topo <- bind_rows(
+  precip_clean_topo %>%
+    select(ETE_obs, all_of(topo_vars)) %>%
+    pivot_longer(all_of(topo_vars),
+                 names_to = "variable",
+                 values_to = "value") %>%
+    mutate(driver = "precip"),
+  
+  pet_clean_topo %>%
+    select(ETE_obs, all_of(topo_vars)) %>%
+    pivot_longer(all_of(topo_vars),
+                 names_to = "variable",
+                 values_to = "value") %>%
+    mutate(driver = "pet")
+)
+```
+
+```{r}
+labels_topo <- bind_rows(
+  
+  do.call(rbind, lapply(topo_vars, function(v) {
+    pos <- label_positions_precip[[v]]
+    
+    data.frame(
+      driver = "precip",
+      variable = v,
+      rho = cor(precip_clean_topo[[v]], precip_clean_topo$ETE_obs,
+                method = "spearman", use = "complete.obs"),
+      x = pos["x"],
+      y = pos["y"]
+    )
+  })),
+  
+  do.call(rbind, lapply(topo_vars, function(v) {
+    pos <- label_positions_pet[[v]]
+    
+    data.frame(
+      driver = "pet",
+      variable = v,
+      rho = cor(pet_clean_topo[[v]], pet_clean_topo$ETE_obs,
+                method = "spearman", use = "complete.obs"),
+      x = pos["x"],
+      y = pos["y"]
+    )
+  }))
+) %>%
+  mutate(label = paste0(round(rho, 2)))
+```
+
+```{r}
+
+df_long_topo <- df_long_topo %>%
+  mutate(variable_label = case_when(
+    variable == "dpsbar"    ~ "Mean drainage\npath slope (Dpsbar) [m/km]",
+    variable == "elev_mean" ~ "Mean elevation [m a.s.l.]",
+    variable == "elev_min"  ~ "Min elevation [m a.s.l.]",
+    variable == "elev_max"  ~ "Max elevation [m a.s.l.]"
+  )) %>%
+  mutate(variable_label = factor(variable_label, levels = c(
+    "Mean drainage\npath slope (Dpsbar) [m/km]",
+    "Mean elevation [m a.s.l.]",
+    "Min elevation [m a.s.l.]",
+    "Max elevation [m a.s.l.]"
+  )))
+
+labels_topo <- labels_topo %>%
+  mutate(variable_label = case_when(
+    variable == "dpsbar"    ~ "Mean drainage\npath slope (Dpsbar) [m/km]",
+    variable == "elev_mean" ~ "Mean elevation [m a.s.l.]",
+    variable == "elev_min"  ~ "Min elevation [m a.s.l.]",
+    variable == "elev_max"  ~ "Max elevation [m a.s.l.]"
+  )) %>%
+  mutate(variable_label = factor(variable_label, levels = c(
+    "Mean drainage\npath slope (Dpsbar) [m/km]",
+    "Mean elevation [m a.s.l.]",
+    "Min elevation [m a.s.l.]",
+    "Max elevation [m a.s.l.]"
+  )))
+
+
+```
+
+
+```{r}
+df_long_topo <- df_long_topo %>%
+  mutate(driver_label = case_when(
+    driver == "precip" ~ "TE (P → Q)",
+    driver == "pet"    ~ "TE (PET → Q)"
+  ))
+
+labels_topo <- labels_topo %>%
+  mutate(
+    driver_label = case_when(
+      driver == "precip" ~ "TE (P → Q)",
+      driver == "pet"    ~ "TE (PET → Q)"
+    ),
+    rho_sign = ifelse(rho >= 0, "positive", "negative")
+  )
+```
+
+```{r}
+p_obs_te_topo <- ggplot(df_long_topo, aes(x = value, y = ETE_obs)) +
+  
+  geom_point(
+    color = "black",
+    alpha = 0.25,
+    size = 0.8
+  ) +
+  
+  geom_text(
+    data = labels_topo,
+    aes(x = x, y = y, label = label),
+    color = ifelse(labels_topo$rho_sign == "positive", "red", "blue"),
+    inherit.aes = FALSE,
+    hjust = 0,
+    vjust = 1,
+    size = 6.5,
+    fontface = "bold"
+  ) +
+  
+  facet_grid(
+    driver_label ~ variable_label,
+    scales = "free",
+    switch = "y"
+  ) +
+  
+  scale_x_continuous(
+    breaks = scales::pretty_breaks(3)
+  ) +
+  
+  labs(
+    x = "",
+    y = NULL
+  ) +
+  
+  theme_classic() +
+  
+  theme(
+    panel.grid = element_blank(),
+    
+    panel.border = element_rect(
+      color = "black",
+      fill = NA,
+      linewidth = 0.5
+    ),
+    
+    panel.spacing = unit(1.2, "lines"),
+    
+    strip.background = element_blank(),
+    strip.placement = "outside",
+    
+    strip.text.y.left = element_text(
+      face = "bold",
+      size = 18
+    ),
+    
+    strip.text.x = element_text(
+      face = "bold",
+      size = 18
+    ),
+    
+    axis.title.x = element_text(size = 18),
+    axis.title.y = element_text(size = 18),
+    axis.text.x = element_text(size = 14),
+    axis.text.y = element_text(size = 14),
+    
+    aspect.ratio = 1
+  )
+
+p_obs_te_topo
+```
+
+```{r}
+ggsave(
+  filename = "C:/.../figures/ObsTE_topographic_attributes.pdf",
+  
+  plot = p_obs_te_topo,
+  
+  device = cairo_pdf,
+  
+  width = 16,
+  height = 7
+)
+```
+
+Land cover attributes
+```{r}
+landcover_vars <- c(
+  "dwood_perc",
+  "ewood_perc",
+  "grass_perc",
+  "shrub_perc",
+  "crop_perc",
+  "urban_perc",
+  "inwater_perc",
+  "bares_perc"
+)
+```
+
+```{r}
+label_positions_precip <- list(
+  dwood_perc   = c(x = 20, y = 0.22),
+  ewood_perc   = c(x = 50, y = 0.05),
+  grass_perc   = c(x = 10, y = 0.27),
+  shrub_perc   = c(x = 50, y = 0.25),
+  crop_perc    = c(x = 40, y = 0.2),
+  urban_perc   = c(x = 30, y = 0.2),
+  inwater_perc = c(x = 4, y = 0.22),
+  bares_perc   = c(x = 12, y = 0.2)
+)
+
+label_positions_pet <- list(
+  dwood_perc   = c(x = 10, y = 0.038),
+  ewood_perc   = c(x = 53, y = 0.038),
+  grass_perc   = c(x = 60, y = 0.042),
+  shrub_perc   = c(x = 50, y = 0.042),
+  crop_perc    = c(x = 45, y = 0.035),
+  urban_perc   = c(x = 35, y = 0.04),
+  inwater_perc = c(x = 5, y = 0.035),
+  bares_perc   = c(x = 10, y = 0.035)
+)
+```
+
+```{r}
+df_long_land <- bind_rows(
+  precip_clean %>%
+    select(ETE_obs, all_of(landcover_vars)) %>%
+    pivot_longer(all_of(landcover_vars),
+                 names_to = "variable",
+                 values_to = "value") %>%
+    mutate(driver = "precip"),
+  
+  pet_clean %>%
+    select(ETE_obs, all_of(landcover_vars)) %>%
+    pivot_longer(all_of(landcover_vars),
+                 names_to = "variable",
+                 values_to = "value") %>%
+    mutate(driver = "pet")
+)
+```
+
+```{r}
+labels_land <- bind_rows(
+  
+  do.call(rbind, lapply(landcover_vars, function(v) {
+    pos <- label_positions_precip[[v]]
+    
+    data.frame(
+      driver = "precip",
+      variable = v,
+      rho = cor(
+        precip_clean[[v]][precip_clean[[v]] > 0],
+        precip_clean$ETE_obs[precip_clean[[v]] > 0],
+        method = "spearman",
+        use = "complete.obs"
+      ),
+      x = pos["x"],
+      y = pos["y"]
+    )
+  })),
+  
+  do.call(rbind, lapply(landcover_vars, function(v) {
+    pos <- label_positions_pet[[v]]
+    
+    data.frame(
+      driver = "pet",
+      variable = v,
+      rho = cor(
+        pet_clean[[v]][pet_clean[[v]] > 0],
+        pet_clean$ETE_obs[pet_clean[[v]] > 0],
+        method = "spearman",
+        use = "complete.obs"
+      ),
+      x = pos["x"],
+      y = pos["y"]
+    )
+  }))
+) %>%
+  mutate(label = paste0(round(rho, 2)))
+```
+
+```{r}
+df_long_land <- df_long_land %>%
+  mutate(driver_label = case_when(
+    driver == "precip" ~ "TE (P → Q)",
+    driver == "pet"    ~ "TE (PET → Q)"
+  ))
+
+labels_land <- labels_land %>%
+  mutate(
+    driver_label = case_when(
+      driver == "precip" ~ "TE (P → Q)",
+      driver == "pet"    ~ "TE (PET → Q)"
+    ),
+    rho_sign = ifelse(rho >= 0, "positive", "negative")
+  )
+
+df_long_land <- df_long_land %>%
+  filter(value > 0)
+```
+
+```{r}
+df_long_land <- df_long_land %>%
+  mutate(variable_label = case_when(
+    variable == "dwood_perc"   ~ "Deciduous\nwoodland [%]",
+    variable == "ewood_perc"   ~ "Evergreen\nwoodland [%]",
+    variable == "grass_perc"   ~ "Grass &\npasture [%]",
+    variable == "shrub_perc"   ~ "Shrub (med.\nveg.) [%]",
+    variable == "crop_perc"    ~ "Crop [%]",
+    variable == "urban_perc"   ~ "Suburban &\nUrban [%]",
+    variable == "inwater_perc" ~ "Inland\nwater [%]",
+    variable == "bares_perc"   ~ "Bare soil\n& rocks [%]"
+  )) %>%
+  mutate(variable_label = factor(variable_label, levels = c(
+    "Deciduous\nwoodland [%]",
+    "Evergreen\nwoodland [%]",
+    "Grass &\npasture [%]",
+    "Shrub (med.\nveg.) [%]",
+    "Crop [%]",
+    "Suburban &\nUrban [%]",
+    "Inland\nwater [%]",
+    "Bare soil\n& rocks [%]"
+  )))
+```
+
+```{r}
+labels_land <- labels_land %>%
+  mutate(variable_label = case_when(
+    variable == "dwood_perc"   ~ "Deciduous\nwoodland [%]",
+    variable == "ewood_perc"   ~ "Evergreen\nwoodland [%]",
+    variable == "grass_perc"   ~ "Grass &\npasture [%]",
+    variable == "shrub_perc"   ~ "Shrub (med.\nveg.) [%]",
+    variable == "crop_perc"    ~ "Crop [%]",
+    variable == "urban_perc"   ~ "Suburban &\nUrban [%]",
+    variable == "inwater_perc" ~ "Inland\nwater [%]",
+    variable == "bares_perc"   ~ "Bare soil\n& rocks [%]"
+  )) %>%
+  mutate(variable_label = factor(variable_label, levels = c(
+    "Deciduous\nwoodland [%]",
+    "Evergreen\nwoodland [%]",
+    "Grass &\npasture [%]",
+    "Shrub (med.\nveg.) [%]",
+    "Crop [%]",
+    "Suburban &\nUrban [%]",
+    "Inland\nwater [%]",
+    "Bare soil\n& rocks [%]"
+  )))
+```
+
+```{r}
+p_obs_te_land <- ggplot(df_long_land, aes(x = value, y = ETE_obs)) +
+  
+  geom_point(
+    color = "black",
+    alpha = 0.25,
+    size = 0.8
+  ) +
+  
+  geom_text(
+    data = labels_land,
+    aes(x = x, y = y, label = label),
+    color = ifelse(labels_land$rho_sign == "positive", "red", "blue"),
+    inherit.aes = FALSE,
+    hjust = 0,
+    vjust = 1,
+    size = 6.5,
+    fontface = "bold"
+  ) +
+  
+  facet_grid(
+    driver_label ~ variable_label,
+    scales = "free",
+    switch = "y"
+  ) +
+  
+  scale_x_continuous(
+    breaks = scales::pretty_breaks(3)
+  ) +
+  
+  labs(
+    x = "",
+    y = NULL
+  ) +
+  
+  theme_classic() +
+  
+  theme(
+    panel.grid = element_blank(),
+    
+    panel.border = element_rect(
+      color = "black",
+      fill = NA,
+      linewidth = 0.5
+    ),
+    
+    panel.spacing = unit(1.2, "lines"),
+    
+    strip.background = element_blank(),
+    strip.placement = "outside",
+    
+    strip.text.y.left = element_text(
+      face = "bold",
+      size = 18
+    ),
+    
+    strip.text.x = element_text(
+      face = "bold",
+      size = 18
+    ),
+    
+    axis.title.x = element_text(size = 18),
+    axis.title.y = element_text(size = 18),
+    axis.text.x = element_text(size = 14),
+    axis.text.y = element_text(size = 14),
+    
+    aspect.ratio = 1
+  )
+
+p_obs_te_land
+```
+
+```{r}
+ggsave(
+  filename = "C:/.../figures/ObsTE_landcover_attributes.pdf",
+  
+  plot = p_obs_te_land,
+  
+  device = cairo_pdf,
+  
+  width = 16,
+  height = 7
+)
+```
+
+**********************************************
+Check correlations among the chosen attributes
+**********************************************
+
+```{r}
+all_vars <- c(
+  # Hydrological
+  "runoff_ratio",
+  "q_mean",
+  "slope_fdc",
+  "baseflow_index",
+  "Q5",
+  "Q95",
+  
+  # Climatic
+  "p_mean",
+  "pet_mean",
+  "aridity",
+  "high_prec_freq",
+  "low_prec_freq",
+  
+  # Topographic
+  "dpsbar",
+  "elev_mean",
+  "elev_min",
+  "elev_max",
+  
+  # Land cover
+  "dwood_perc",
+  "ewood_perc",
+  "grass_perc",
+  "shrub_perc",
+  "crop_perc",
+  "urban_perc",
+  "inwater_perc",
+  "bares_perc"
+  
+)
+```
+
+```{r}
+df_corr <- precip_clean %>%
+  select(all_of(all_vars))
+```
+
+```{r}
+cor_matrix <- cor(
+  df_corr,
+  method = "spearman",
+  use = "pairwise.complete.obs"
+)
+```
+
+```{r}
+cor_long <- as.data.frame(cor_matrix) %>%
+  tibble::rownames_to_column("Var1") %>%
+  pivot_longer(
+    -Var1,
+    names_to = "Var2",
+    values_to = "rho"
+  )
+```
+
+```{r}
+cor_long <- cor_long %>%
+  mutate(
+    Var1 = factor(Var1, levels = all_vars),
+    Var2 = factor(Var2, levels = all_vars)
+  ) %>%
+  filter(
+    as.numeric(Var1) >= as.numeric(Var2)
+  )
+```
+
+
+```{r}
+p_attr_corr <- ggplot(cor_long, aes(Var2, Var1, fill = rho)) +
+  
+  geom_tile(color = "white") +
+  
+  scale_fill_gradient2(
+    low = "#2166AC",
+    mid = "white",
+    high = "#B2182B",
+    midpoint = 0,
+    limits = c(-1, 1)
+  ) +
+  
+  theme_minimal(base_size = 12) +
+  
+  labs(
+    x = "",
+    y = "",
+    fill = "Spearman ρ"
+  ) +
+  
+  theme(
+    panel.grid = element_blank(),
+    
+    axis.text.x = element_text(
+      angle = 45,
+      hjust = 1,
+      face = "bold"
+    ),
+    
+    axis.text.y = element_text(
+      face = "bold"
+    ),
+    
+    legend.title = element_text(size = 12),
+    legend.text = element_text(size = 10)
+  ) +
+  
+  guides(fill = guide_colorbar(
+    barwidth = 1.5,
+    barheight = 10,
+    title.position = "top"
+  ))
+
+p_attr_corr
+```
+
+```{r}
+ggsave(
+  filename = "C:/.../figures/Catchment_attribute_correlation.pdf",
+  
+  plot = p_attr_corr,
+  
+  device = cairo_pdf,
+  
+  width = 10,
+  height = 8
+)
+```
+
+Check the highest correlations 
+
+```{r}
+cor_sorted <- cor_long %>%
+  filter(!is.na(rho)) %>%
+  mutate(pair = paste(Var1, Var2, sep = " ↔ ")) %>%
+  arrange(desc(rho))
+```
+
+```{r}
+cor_long %>%
+  filter(Var1 != Var2) %>%
+  mutate(pair = paste(Var1, Var2, sep = " ↔ ")) %>%
+  arrange(desc(rho)) %>%
+  head(10)
+```
+
+```{r}
+cor_long %>%
+  filter(Var1 != Var2) %>%
+  mutate(pair = paste(Var1, Var2, sep = " ↔ ")) %>%
+  arrange(rho) %>%
+  head(10)
+```
+
+and the values for crop and schrub percentage
+
+```{r}
+cor_long %>%
+  filter(Var1 != Var2) %>%
+  filter(Var1 == "crop_perc" | Var2 == "crop_perc") %>%
+  arrange(desc(abs(rho)))
+```
+
+```{r}
+cor_long %>%
+  filter(Var1 != Var2) %>%
+  filter(Var1 == "shrub_perc" | Var2 == "shrub_perc") %>%
+  arrange(desc(abs(rho)))
+```
+
