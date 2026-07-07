@@ -10,7 +10,6 @@ library(stringr)
 library(tidyverse)
 library(lubridate)
 library(progressr)
-library(progressr)
 library(RTransferEntropy)
 library(data.table)   
 library(glue) 
@@ -76,7 +75,7 @@ Read data from Kiraz et al 2023
 
 ```{r}
 # Path to the file
-file_1001 <- "C:/.../3ejdmw5t6rjgy28ghgumidwt5f/Qsim_best_RRMT/1001.txt"
+file_1001 <-"C:/.../3ejdmw5t6rjgy28ghgumidwt5f/Qsim_best_RRMT/1001.txt"
 
 # Read the CSV
 sim_1001 <- read_csv(file_1001, show_col_types = FALSE)
@@ -94,6 +93,8 @@ head(sim_1001)
 Filter the common catchments
 
 ```{r}
+sim_dir <- "C:/.../3ejdmw5t6rjgy28ghgumidwt5f/Qsim_best_RRMT"
+
 # Vector of gauge_ids to keep
 valid_gauges <- topo_data$gauge_id  
 

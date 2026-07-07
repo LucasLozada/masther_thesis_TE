@@ -1,0 +1,1768 @@
+---
+title: "Q_sim comparison"
+output: html_notebook
+---
+Load libraries
+
+```{r}
+library(data.table)
+library(tidyverse)
+library(patchwork)
+library(zoo)
+library(RTransferEntropy)
+library(progressr)
+library(purrr)
+library(dplyr)
+library(ggplot2)
+library(tidyr)
+```
+
+```{r}
+getwd()
+```
+
+
+```{r setup}
+# Read final datasets
+precip_analysis_df <- readRDS("precip_final_clean.rds")
+pet_analysis_df    <- readRDS("pet_final_clean.rds")
+```
+
+```{r}
+str(precip_analysis_df)
+str(pet_analysis_df)
+
+# Dimensions
+dim(precip_analysis_df)
+dim(pet_analysis_df)
+
+# Variable names
+names(precip_analysis_df)
+names(pet_analysis_df)
+```
+
+```{r}
+unique(precip_analysis_df$model)
+unique(pet_analysis_df$model)
+```
+Focus on TOPMODEL and PDM_CRES
+
+Create a reduced dataframe
+```{r}
+
+model_compare <- precip_analysis_df %>%
+  filter(model %in% c("TOPMODEL", "PDM_CRES")) %>%
+  select(
+    gauge_id,
+    model,
+    NSE,
+    ETE_model,
+    ETE_obs,
+    delta_TE,
+    baseflow_index,
+    runoff_ratio,
+    slope_fdc
+  )
+```
+Put selected models side by side
+
+```{r}
+model_pairs <- model_compare %>%
+  select(
+    gauge_id,
+    model,
+    NSE,
+    ETE_model,
+    ETE_obs,
+    delta_TE,
+    baseflow_index,
+    runoff_ratio,
+    slope_fdc
+  ) %>%
+  pivot_wider(
+    names_from = model,
+    values_from = c(NSE, ETE_model, delta_TE)
+  )
+```
+
+compute differences in ETE_model
+```{r}
+model_pairs <- model_pairs %>%
+  mutate(
+    NSE_diff = abs(NSE_TOPMODEL - NSE_PDM_CRES),
+    ETE_diff = abs(ETE_model_TOPMODEL - ETE_model_PDM_CRES)
+  )
+```
+
+Find candidate catchments
+
+```{r}
+candidate_catchments <- model_pairs %>%
+  filter(
+    NSE_TOPMODEL > 0.8,
+    NSE_PDM_CRES > 0.8,
+    NSE_diff < 0.02,
+    baseflow_index < 0.5,
+    runoff_ratio > 0.5
+  ) %>%
+  arrange(desc(ETE_diff)) %>%
+  slice_head(n = 5)
+
+```
+
+Inspect the chosen catchments
+
+```{r}
+nrow(model_pairs)
+nrow(candidate_catchments)
+```
+
+```{r}
+candidate_catchments %>%
+  summarise(
+    n_catchments = n(),
+    min_ETE_diff = min(ETE_diff),
+    max_ETE_diff = max(ETE_diff),
+    mean_ETE_diff = mean(ETE_diff)
+  )
+```
+```{r}
+catchment_summary <- candidate_catchments %>%
+  select(
+    gauge_id,
+    ETE_obs,
+    baseflow_index,
+    runoff_ratio,
+    slope_fdc,
+    NSE_TOPMODEL,
+    NSE_PDM_CRES,
+    ETE_model_TOPMODEL,
+    ETE_model_PDM_CRES,
+    ETE_diff,
+    delta_TE_PDM_CRES,
+    delta_TE_TOPMODEL
+  )
+```
+
+```{r}
+names(candidate_catchments)
+```
+Save the selected catchments
+```{r}
+saveRDS(
+  candidate_catchments,
+  "selected_catchments_topmodel_pdmcres.rds"
+)
+
+write.csv(
+  candidate_catchments,
+  "selected_catchments_topmodel_pdmcres.csv",
+  row.names = FALSE
+)
+```
+
+And the IDs separately
+```{r}
+selected_gauge_ids <- candidate_catchments$gauge_id
+
+saveRDS(
+  selected_gauge_ids,
+  "selected_gauge_ids.rds"
+)
+```
+
+
+```{r}
+candidate_catchments
+```
+Check the observed time series of selected catchments
+
+```{r}
+selected_gauges <- candidate_catchments$gauge_id
+```
+
+
+```{r}
+data_dir <- "C:/.../8344e4f3-d2ea-44f5-8afa-86d2987543a9/data"
+timeseries_folder <- file.path(data_dir, "timeseries")
+```
+
+```{r}
+files <- list.files(timeseries_folder,
+                    pattern = "\\.csv$",
+                    full.names = TRUE)
+```
+
+```{r}
+file_info <- data.frame(
+  file = files,
+  gauge_id = as.numeric(str_extract(basename(files),
+                                   "(?<=timeseries_)\\d+(?=_)"))
+)
+```
+
+```{r}
+files_to_read <- file_info %>%
+  filter(gauge_id %in% selected_gauges)
+```
+
+```{r}
+files_to_read
+```
+```{r}
+load_catchment_timeseries <- function(file_path) {
+  read_csv(file_path, show_col_types = FALSE) %>%
+    mutate(
+      gauge_id = as.numeric(str_extract(basename(file_path),
+                                       "(?<=timeseries_)\\d+(?=_)"))
+    )
+}
+
+selected_timeseries <- files_to_read$file %>%
+  map_dfr(load_catchment_timeseries)
+```
+
+Filter time period
+```{r}
+selected_timeseries_sub <- selected_timeseries %>%
+  filter(date >= as.Date("1988-01-01"),
+         date <= as.Date("2008-12-31"))
+```
+
+Sanity check
+```{r}
+selected_timeseries_sub %>%
+  count(gauge_id)
+
+selected_timeseries_sub %>%
+  summarise(
+    start = min(date),
+    end   = max(date)
+  )
+```
+Quick check on selected time series
+
+```{r}
+glimpse(selected_timeseries_sub)
+```
+```{r}
+selected_timeseries_sub %>%
+  arrange(gauge_id, date) %>%
+  head(20)
+```
+```{r}
+g <- selected_timeseries_sub$gauge_id[1]
+
+df_test <- selected_timeseries_sub %>%
+  filter(gauge_id == g)
+
+ggplot(df_test, aes(x = date, y = discharge_spec)) +
+  geom_line() +
+  labs(title = paste("Observed discharge - gauge", g),
+       x = "Date",
+       y = "Q (spec)")
+```
+Read Q_sim from TOPMODEL
+
+Locate Q_sim files
+```{r}
+simq_dir <- "C:/.../3ma509dlakcf720aw8x82aq4tm/Timeseries_SimQ_Best"
+simq_files <- list.files(
+  simq_dir,
+  pattern = "_Best_Qsim\\.txt$",
+  full.names = TRUE
+)
+```
+
+```{r}
+simq_ids <- simq_files %>%
+  basename() %>%
+  str_extract("^[0-9]+") %>%
+  as.numeric()
+```
+
+```{r}
+target_files <- simq_files[simq_ids %in% selected_gauges]
+```
+
+Sanity check
+```{r}
+length(target_files)
+target_files
+```
+Read only TOPMODEL
+```{r}
+
+load_topmodel_q <- function(file_path) {
+  
+  gauge_id <- as.numeric(str_extract(basename(file_path), "^[0-9]+"))
+  
+  read_csv(file_path, skip = 3, show_col_types = FALSE) %>%
+    mutate(
+      gauge_id = gauge_id,
+      date = as.Date(paste(YYYY, MM, DD, sep = "-"))
+    ) %>%
+    select(date, gauge_id, SimQ_TOPMODEL)
+}
+```
+
+```{r}
+topmodel_sim <- map_dfr(target_files, load_topmodel_q)
+```
+
+```{r}
+glimpse(topmodel_sim)
+
+topmodel_sim %>%
+  count(gauge_id)
+```
+Check that they align with selected catchments from CAMELS-Gb
+```{r}
+sort(unique(topmodel_sim$gauge_id))
+sort(selected_gauges)
+```
+```{r}
+topmodel_sim %>%
+  group_by(gauge_id) %>%
+  summarise(
+    start = min(date),
+    end   = max(date),
+    n     = n(),
+    .groups = "drop"
+  ) %>%
+  arrange(gauge_id)
+```
+```{r}
+topmodel_sim %>%
+  count(gauge_id) %>%
+  arrange(n)
+```
+Check missing values
+
+```{r}
+topmodel_sim %>%
+  group_by(gauge_id) %>%
+  summarise(
+    expected = as.integer(max(date) - min(date) + 1),
+    actual   = n(),
+    missing  = expected - actual,
+    .groups = "drop"
+  )
+```
+
+Read Q_sim from PDM_CRES
+
+Locate the files
+```{r}
+sim_dir <- "C:/.../3ejdmw5t6rjgy28ghgumidwt5f/Qsim_best_RRMT"
+```
+
+```{r}
+sim_files <- list.files(sim_dir, pattern = "\\.txt$", full.names = TRUE)
+```
+
+```{r}
+sim_ids <- sim_files %>%
+  basename() %>%
+  str_remove("\\.txt$") %>%
+  as.numeric()
+
+```
+
+Filter only selected catchments
+```{r}
+target_files <- sim_files[sim_ids %in% selected_gauges]
+```
+
+Sanity check
+```{r}
+length(target_files)
+target_files
+```
+Load only PDM_CRES
+```{r}
+load_pdmcres_rrmt <- function(file_path) {
+  
+  gauge_id <- as.numeric(str_remove(basename(file_path), "\\.txt$"))
+  
+  read_csv(file_path, show_col_types = FALSE) %>%
+    mutate(
+      gauge_id = gauge_id,
+      date = make_date(YYYY, MM, DD)
+    ) %>%
+    select(date, gauge_id, SimQ_PDM_CRES)
+}
+```
+
+Read the 5 catchments
+```{r}
+pdmcres_rrmt <- map_dfr(target_files, load_pdmcres_rrmt)
+```
+
+Sanity check
+```{r}
+sort(unique(pdmcres_rrmt$gauge_id))
+sort(selected_gauges)
+```
+```{r}
+pdmcres_rrmt %>%
+  count(gauge_id)
+```
+```{r}
+range(pdmcres_rrmt$date)
+range(selected_timeseries_sub$date)
+```
+
+Merge all 3: Q_obs and Q_sim from TOPMODEL and PDM_CRES
+```{r}
+obs <- selected_timeseries_sub %>%
+  select(date, gauge_id, discharge_spec, precipitation, pet) %>%
+  rename(Q_obs = discharge_spec)
+```
+
+```{r}
+top <- topmodel_sim %>%
+  select(date, gauge_id, SimQ_TOPMODEL)
+```
+
+```{r}
+pdm <- pdmcres_rrmt %>%
+  select(date, gauge_id, SimQ_PDM_CRES)
+```
+
+```{r}
+hydro_analysis_df <- obs %>%
+  left_join(topmodel_sim, by = c("date", "gauge_id")) %>%
+  left_join(pdmcres_rrmt, by = c("date", "gauge_id"))
+```
+
+```{r}
+glimpse(hydro_analysis_df)
+```
+Check missing and alignment
+```{r}
+colSums(is.na(hydro_analysis_df))
+```
+```{r}
+hydro_analysis_df %>%
+  group_by(gauge_id) %>%
+  summarise(
+    n = n(),
+    .groups = "drop"
+  )
+```
+
+Visual sanity check
+```{r}
+g <- selected_gauges[1]
+
+df_plot <- hydro_analysis_df %>%
+  filter(gauge_id == g)
+```
+
+```{r}
+
+p1 <- ggplot(df_plot, aes(x = date, y = Q_obs)) +
+  geom_line() +
+  labs(title = "Observed discharge", y = "Q_obs", x = NULL)
+
+p2 <- ggplot(df_plot, aes(x = date, y = SimQ_TOPMODEL)) +
+  geom_line() +
+  labs(title = "TOPMODEL simulation", y = "Q_sim", x = NULL)
+
+p3 <- ggplot(df_plot, aes(x = date, y = SimQ_PDM_CRES)) +
+  geom_line() +
+  labs(title = "PDM_CRES simulation", y = "Q_sim", x = "Date")
+```
+
+```{r}
+p1 / p2 / p3
+```
+
+Save the selected time series
+```{r}
+saveRDS(hydro_analysis_df, "hydro_analysis_df.rds")
+```
+
+
+Read what is needed for further analysis
+```{r}
+candidate_catchments <- readRDS(
+  "selected_catchments_topmodel_pdmcres.rds"
+)
+
+hydro_analysis_df <- readRDS(
+  "hydro_analysis_df.rds"
+)
+```
+
+Check on how simQ time series differ
+
+Plot the TS of the catchment with highest ETE_diff
+```{r}
+g <- candidate_catchments %>%
+  arrange(desc(ETE_diff)) %>%
+  slice(1) %>%
+  pull(gauge_id)
+
+df_plot <- hydro_analysis_df %>%
+  filter(gauge_id == g)
+```
+
+```{r}
+ggplot(df_plot, aes(date)) +
+  geom_line(aes(y = Q_obs, color = "Observed")) +
+  geom_line(aes(y = SimQ_TOPMODEL, color = "TOPMODEL")) +
+  geom_line(aes(y = SimQ_PDM_CRES, color = "PDM_CRES")) +
+  labs(
+    title = paste("Gauge", g),
+    y = "Specific discharge",
+    color = NULL
+  )
+```
+
+Hard to distinguish between models. Let's compare residuals
+
+```{r}
+names(hydro_analysis_df)
+```
+
+
+```{r}
+df_plot <- df_plot %>%
+  mutate(
+    model_diff = SimQ_TOPMODEL - SimQ_PDM_CRES
+  )
+```
+
+```{r}
+ggplot(df_plot, aes(date, model_diff)) +
+  geom_hline(yintercept = 0, linetype = 2) +
+  geom_line() +
+  labs(
+    title = paste("TOPMODEL - PDM_CRES, gauge", g),
+    y = "Difference in simulated discharge"
+  )
+```
+
+Find when the biggest disagreements occur
+```{r}
+df_plot %>%
+  arrange(desc(abs(model_diff))) %>%
+  select(date, model_diff) %>%
+  head(20)
+```
+Most of them happen at the start. Find an event in the middle of the TS
+```{r}
+df_mid <- df_plot %>%
+  filter(date >= as.Date("1990-01-01"),
+         date <= as.Date("2005-12-31"))
+```
+
+```{r}
+df_mid %>%
+  arrange(desc(abs(model_diff))) %>%
+  select(date, model_diff) %>%
+  head(10)
+```
+
+These are true hydrological regimes where the two models structurally diverge
+
+Focus on one event: 60 days
+```{r}
+event_date <- as.Date("2002-02-20")
+
+df_event <- df_plot %>%
+  filter(date >= event_date - 30,
+         date <= event_date + 30)
+```
+
+
+```{r}
+p_event <- ggplot(df_event, aes(date)) +
+  geom_line(aes(y = Q_obs, color = "Observed"),
+            linewidth = 1.0) +
+  geom_line(aes(y = SimQ_TOPMODEL, color = "TOPMODEL"),
+            linewidth = 1) +
+  geom_line(aes(y = SimQ_PDM_CRES, color = "PDM-CRES"),
+            linewidth = 1.1) +
+  scale_color_manual(
+    values = c(
+      "Observed" = "grey",
+      "TOPMODEL" = "#2C7FB8",
+      "PDM-CRES" = "lightblue"
+    )
+  ) +
+  labs(
+    x = "Date (year 2002)",
+    y = expression("Specific discharge (mm day"^{-1}*")"),
+    color = NULL
+  ) +
+  theme_bw(base_size = 13) +
+  theme(
+    legend.position = c(0.15, 0.85),
+    legend.background = element_rect(
+      fill = "white",
+      color = "grey60"
+    ),
+    legend.text = element_text(size = 11),
+    axis.title = element_text(size = 13),
+    axis.text = element_text(size = 11),
+    panel.grid.minor = element_blank(),
+    panel.grid.major = element_line(color = "grey90")
+  )
+
+p_event
+```
+
+Save the plot
+```{r}
+ggsave(
+  filename = "event_hydrograph.pdf",
+  plot = p_event,
+  width = 7,
+  height = 4,
+  units = "in"
+)
+```
+
+
+We start modifying the simQ TS with a controlled perturbation experiment to re compute TE and see the difference with the unaltered simQ TS
+
+Apply an event coherence filter 
+
+We modify the PDM_CRES simQ TS
+
+```{r}
+#daily time series, so choose window
+window = 3
+```
+
+```{r}
+
+hydro_analysis_df <- hydro_analysis_df %>%
+  group_by(gauge_id) %>%
+  arrange(date) %>%
+  mutate(
+    SimQ_PDM_CRES_smooth = rollmean(
+      SimQ_PDM_CRES,
+      k = 3,
+      fill = NA,
+      align = "center"
+    )
+  ) %>%
+  ungroup()
+```
+
+Sanity check: one catchment
+```{r}
+g <- candidate_catchments$gauge_id[1]
+
+df_plot <- hydro_analysis_df %>%
+  filter(gauge_id == g)
+
+ggplot(df_plot, aes(date)) +
+  geom_line(aes(y = Q_obs, color = "Obs")) +
+  geom_line(aes(y = SimQ_PDM_CRES, color = "PDM original")) +
+  geom_line(aes(y = SimQ_PDM_CRES_smooth, color = "PDM smoothed")) +
+  labs(color = NULL)
+```
+
+Verify that we did not distort magnitude very much
+```{r}
+cor(
+  hydro_analysis_df$SimQ_PDM_CRES,
+  hydro_analysis_df$SimQ_PDM_CRES_smooth,
+  use = "complete.obs"
+)
+```
+Check no systematic bias introduced
+```{r}
+mean(hydro_analysis_df$SimQ_PDM_CRES - hydro_analysis_df$SimQ_PDM_CRES_smooth,
+     na.rm = TRUE)
+```
+
+```{r}
+cor(df_plot$SimQ_TOPMODEL,
+    df_plot$SimQ_PDM_CRES,
+    use = "complete.obs")
+```
+```{r}
+cor(df_plot$SimQ_TOPMODEL,
+    df_plot$SimQ_PDM_CRES_smooth,
+    use = "complete.obs")
+```
+```{r}
+similarity_check <- hydro_analysis_df %>%
+  group_by(gauge_id) %>%
+  summarise(
+    cor_original = cor(SimQ_TOPMODEL, SimQ_PDM_CRES, use = "complete.obs"),
+    cor_smooth   = cor(SimQ_TOPMODEL, SimQ_PDM_CRES_smooth, use = "complete.obs"),
+
+    rmse_original = sqrt(mean((SimQ_TOPMODEL - SimQ_PDM_CRES)^2, na.rm = TRUE)),
+    rmse_smooth   = sqrt(mean((SimQ_TOPMODEL - SimQ_PDM_CRES_smooth)^2, na.rm = TRUE))
+  )
+```
+
+Check RMSE btw TS
+```{r}
+rmse <- function(x, y) {
+  sqrt(mean((x - y)^2, na.rm = TRUE))
+}
+```
+
+```{r}
+rmse_table <- hydro_analysis_df %>%
+  group_by(gauge_id) %>%
+  summarise(
+    rmse_original = rmse(SimQ_TOPMODEL, SimQ_PDM_CRES),
+    rmse_smooth   = rmse(SimQ_TOPMODEL, SimQ_PDM_CRES_smooth)
+  )
+```
+
+
+```{r}
+rmse_table
+```
+In all cases, RMSE increases after smoothing, so smoothing makes PDM_CRES less similar to TOPMODEL in terms of pointwise error.
+
+
+Compute TE in this new smoothed time series
+
+Create TE input table
+```{r}
+pdm_te_data <- hydro_analysis_df %>%
+  select(date, gauge_id, precipitation,
+         SimQ_PDM_CRES, SimQ_PDM_CRES_smooth) %>%
+  pivot_longer(
+    cols = starts_with("SimQ_PDM_CRES"),
+    names_to = "model",
+    values_to = "simulated_discharge"
+  ) %>%
+  mutate(model = recode(model,
+                        "SimQ_PDM_CRES" = "PDM_CRES_original",
+                        "SimQ_PDM_CRES_smooth" = "PDM_CRES_smooth"))
+```
+
+Define TE computation function
+```{r}
+compute_ete_precip_sim <- function(df, p, quantiles) {
+  df_clean <- df %>%
+  arrange(date) %>%
+  filter(
+    !is.na(precipitation),
+    !is.na(simulated_discharge)
+  )
+  
+  gauge_id <- unique(df_clean$gauge_id)[1]
+  model <- unique(df_clean$model)[1]
+  
+  p()
+  
+  if (nrow(df_clean) < 50) {
+    return(tibble(
+      gauge_id = gauge_id,
+      model = model,
+      ETE_precip_simQ = NA_real_,
+      quantile_scheme = NA_character_
+    ))
+  }
+  
+  result <- safe_calc_ete(
+    x = df_clean$precipitation,
+    y = df_clean$simulated_discharge,
+    lx = 1, ly = 1,
+    entropy = "Shannon",
+    type = "quantiles",
+    quantiles = quantiles,
+    shuffles = 100
+  )
+  
+  tibble(
+    gauge_id = gauge_id,
+    model = model,
+    ETE_precip_simQ = as.numeric(result$result)
+  )
+  
+}
+```
+
+TE safe wrapper
+```{r}
+safe_calc_ete <- purrr::safely(function(x, y, lx, ly, entropy, type, quantiles, shuffles) {
+  
+  # must be long enough
+  if(length(x) < 50 || length(y) < 50) {
+    return(list(result = NA_real_))
+  }
+  
+  te_res <- tryCatch(
+    transfer_entropy(
+      x, y,
+      lx = lx, ly = ly,
+      entropy = entropy,
+      type = type,
+      quantiles = quantiles,
+      nboot = shuffles,
+      quiet = TRUE
+    ),
+    error = function(e) return(NULL)
+  )
+  
+  if(is.null(te_res)) return(list(result = NA_real_))
+  
+  # safer extraction
+  if(!is.null(te_res$coef) &&
+     "X->Y" %in% rownames(te_res$coef)) {
+    return(list(result = te_res$coef["X->Y", "ete"]))
+  }
+  
+  return(list(result = NA_real_))
+})
+```
+
+```{r}
+original_quantiles <- c(31.6, 46, 55, 66.67, 76, 88, 95)
+terciles <- c(33.33, 66.67)
+```
+
+
+Compute TE with same costume quantiles for precipitation
+
+```{r}
+handlers("progress")
+
+results_pdm_custom <- with_progress({
+  p <- progressor(along = unique(paste(pdm_te_data$gauge_id, pdm_te_data$model)))
+  
+  pdm_te_data %>%
+    group_by(gauge_id, model) %>%
+    group_split() %>%
+    map_dfr(~compute_ete_precip_sim(.x, p, original_quantiles)) %>%
+    mutate(quantile_scheme = "custom")
+})
+```
+
+Compute TE with terciles (for reference)
+
+```{r}
+results_pdm_terciles <- with_progress({
+  p <- progressor(along = unique(paste(pdm_te_data$gauge_id, pdm_te_data$model)))
+  
+  pdm_te_data %>%
+    group_by(gauge_id, model) %>%
+    group_split() %>%
+    map_dfr(~compute_ete_precip_sim(.x, p, terciles)) %>%
+    mutate(quantile_scheme = "terciles")
+})
+```
+
+Combine results
+```{r}
+results_pdm_all <- bind_rows(
+  results_pdm_custom,
+  results_pdm_terciles
+)
+```
+
+```{r}
+glimpse(results_pdm_all)
+```
+
+```{r}
+pdm_te_wide <- results_pdm_all %>%
+  dplyr::filter(quantile_scheme == "custom") %>%
+  dplyr::select(gauge_id, model, ETE_precip_simQ) %>%
+  tidyr::pivot_wider(
+    names_from = model,
+    values_from = ETE_precip_simQ
+  )
+
+final_table <- candidate_catchments %>%
+  dplyr::select(
+    gauge_id,
+
+    # Observed TE
+    ETE_obs,
+
+    # Model performance (benchmark)
+    NSE_TOPMODEL,
+    NSE_PDM_CRES,
+
+    # Hydrological signatures
+    baseflow_index,
+    runoff_ratio,
+    slope_fdc,
+
+    # Benchmark TE
+    ETE_model_TOPMODEL,
+    ETE_model_PDM_CRES
+  ) %>%
+  dplyr::left_join(
+    pdm_te_wide %>% dplyr::select(gauge_id, PDM_CRES_smooth),
+    by = "gauge_id"
+  ) %>%
+  dplyr::arrange(gauge_id)
+```
+
+```{r}
+final_table %>%
+  dplyr::select(
+    gauge_id,
+    ETE_obs,
+    ETE_model_TOPMODEL,
+    ETE_model_PDM_CRES,
+    PDM_CRES_smooth,
+    NSE_TOPMODEL,
+    NSE_PDM_CRES,
+    baseflow_index,
+    runoff_ratio,
+    slope_fdc
+  )
+```
+Save it for now
+```{r}
+saveRDS(final_table, "final_te_hydro_table.rds")
+write.csv(final_table, "final_te_hydro_table.csv", row.names = FALSE)
+```
+
+******************************************************
+Try a different thing: time shifting the time series
+
+Check one event as example
+```{r}
+event_date_1992 <- as.Date("1992-03-22")
+
+df_event_1992 <- df_plot %>%
+  filter(date >= event_date_1992 - 30,
+         date <= event_date_1992 + 30)
+
+ggplot(df_event_1992, aes(date)) +
+  geom_line(aes(y = Q_obs, color = "Observed")) +
+  geom_line(aes(y = SimQ_TOPMODEL, color = "TOPMODEL")) +
+  geom_line(aes(y = SimQ_PDM_CRES, color = "PDM_CRES")) +
+  labs(
+    title = paste("Event centered on", event_date_1992),
+    y = "Discharge",
+    color = NULL
+  )
+```
+
+Check how big the shift in time is
+```{r}
+event_date <- as.Date("1992-03-22")
+window_days <- 30
+```
+
+```{r}
+df_event <- df_plot %>%
+  dplyr::filter(
+    date >= event_date - window_days,
+    date <= event_date + window_days
+  )
+```
+
+```{r}
+peak_obs <- df_event %>%
+  slice_max(Q_obs, n = 1, with_ties = FALSE) %>%
+  pull(date)
+
+peak_top <- df_event %>%
+  slice_max(SimQ_TOPMODEL, n = 1, with_ties = FALSE) %>%
+  pull(date)
+
+peak_pdm <- df_event %>%
+  slice_max(SimQ_PDM_CRES, n = 1, with_ties = FALSE) %>%
+  pull(date)
+```
+
+```{r}
+lag_top <- as.numeric(peak_top - peak_obs)
+lag_pdm <- as.numeric(peak_pdm - peak_obs)
+
+lags <- tibble::tibble(
+  model = c("TOPMODEL", "PDM_CRES"),
+  lag_days = c(lag_top, lag_pdm)
+)
+
+lags
+```
+This same study was made in several dates, with TOPMODEL always getting 0 and PDM_CRES getting -1 or +1. Thus, we create delayed versions of simQ_PDM_CRES
+
+```{r}
+names(hydro_analysis_df)
+```
+
+Create a delayed version of simQ_PDM_CRES
+```{r}
+hydro_analysis_df_shifted <- hydro_analysis_df %>%
+  arrange(gauge_id, date) %>%
+  group_by(gauge_id) %>%
+  mutate(
+    SimQ_PDM_CRES_shifted =
+      dplyr::lead(SimQ_PDM_CRES, 1)
+  ) %>%
+  ungroup()
+```
+
+```{r}
+"SimQ_PDM_CRES_shifted" %in% names(hydro_analysis_df_shifted)
+names(hydro_analysis_df_shifted)
+```
+
+
+```{r}
+hydro_analysis_df_shifted %>%
+  select(date, SimQ_PDM_CRES, SimQ_PDM_CRES_shifted) %>%
+  head(10)
+```
+
+Compute TE from P to this new shifted simQ time series
+```{r}
+pdm_te_data <- hydro_analysis_df_shifted %>%
+  select(date, gauge_id, precipitation,
+         SimQ_PDM_CRES,
+         SimQ_PDM_CRES_shifted) %>%
+  pivot_longer(
+    cols = starts_with("SimQ_PDM_CRES"),
+    names_to = "model",
+    values_to = "simulated_discharge"
+  ) %>%
+  mutate(model = recode(model,
+                        "SimQ_PDM_CRES" = "PDM_CRES_original",
+                        "SimQ_PDM_CRES_shifted" = "PDM_CRES_shifted"))
+```
+
+```{r}
+
+handlers("progress")
+
+results_pdm_shift <- with_progress({
+  p <- progressor(along = unique(paste(pdm_te_data$gauge_id, pdm_te_data$model)))
+  
+  pdm_te_data %>%
+    group_by(gauge_id, model) %>%
+    group_split() %>%
+    map_dfr(~compute_ete_precip_sim(.x, p, original_quantiles)) %>%
+    mutate(quantile_scheme = "custom")
+})
+```
+
+```{r}
+results_pdm_shift
+```
+
+Attach to the final table
+```{r}
+pdm_shift_wide <- results_pdm_shift %>%
+  filter(quantile_scheme == "custom") %>%
+  select(gauge_id, model, ETE_precip_simQ) %>%
+  tidyr::pivot_wider(
+    names_from = model,
+    values_from = ETE_precip_simQ
+  )
+```
+
+```{r}
+final_table <- final_table %>%
+  left_join(
+    pdm_shift_wide %>% select(gauge_id, PDM_CRES_shifted),
+    by = "gauge_id"
+  )
+```
+
+```{r}
+final_table <- final_table %>%
+  select(-ends_with(".x"), -ends_with(".y"))
+```
+
+```{r}
+final_table
+```
+
+```{r}
+hydro_analysis_df %>%
+  summarise(n = n())
+```
+
+```{r}
+results_pdm_shift %>%
+  count(gauge_id)
+```
+
+```{r}
+hydro_analysis_df %>%
+  count(gauge_id, date) %>%
+  filter(n > 1)
+```
+
+Save the updated final table
+```{r}
+final_table_clean <- final_table %>%
+  select(-ends_with(".x"), -ends_with(".y"))
+```
+
+```{r}
+final_table_clean <- final_table_clean %>%
+  select(
+    gauge_id,
+    ETE_obs,
+    NSE_TOPMODEL,
+    NSE_PDM_CRES,
+    baseflow_index,
+    runoff_ratio,
+    slope_fdc,
+    ETE_model_TOPMODEL,
+    ETE_model_PDM_CRES,
+    PDM_CRES_smooth,
+    PDM_CRES_shifted
+  ) %>%
+  arrange(gauge_id)
+```
+
+
+**************************************
+Dealing with differences in high peaks
+**************************************
+
+Also create a full quantile mapping of simQ to fix the differences in high peaks (with regard to Q_obs)
+
+Function for one catchment
+```{r}
+quantile_map <- function(sim, obs) {
+  
+  sim <- sim[!is.na(sim)]
+  obs <- obs[!is.na(obs)]
+  
+  sim_rank <- rank(sim, ties.method = "average")
+  sim_prob <- sim_rank / (length(sim) + 1)
+  
+  obs_sorted <- sort(obs)
+  
+  mapped <- approx(
+    x = seq(0, 1, length.out = length(obs_sorted)),
+    y = obs_sorted,
+    xout = sim_prob,
+    ties = "ordered"
+  )$y
+  
+  return(mapped)
+}
+```
+
+Apply per catchment
+```{r}
+hydro_analysis_df_qm <- hydro_analysis_df %>%
+  arrange(gauge_id, date) %>%
+  group_by(gauge_id) %>%
+  mutate(
+    SimQ_PDM_CRES_qm = {
+      
+      mapped <- quantile_map(
+        SimQ_PDM_CRES,
+        Q_obs
+      )
+      
+      out <- rep(NA_real_, n())
+      out[!is.na(SimQ_PDM_CRES)] <- mapped
+      
+      out
+    }
+  ) %>%
+  ungroup()
+```
+
+Sanity check
+```{r}
+hydro_analysis_df_qm %>%
+  select(date, Q_obs, SimQ_PDM_CRES, SimQ_PDM_CRES_qm) %>%
+  head(10)
+```
+
+```{r}
+summary(hydro_analysis_df_qm$SimQ_PDM_CRES_qm)
+summary(hydro_analysis_df$Q_obs)
+```
+
+Compute TE in these new time series
+```{r}
+pdm_te_data_qm <- hydro_analysis_df_qm %>%
+  select(
+    date,
+    gauge_id,
+    precipitation,
+    SimQ_PDM_CRES,
+    SimQ_PDM_CRES_qm
+  ) %>%
+  pivot_longer(
+    cols = starts_with("SimQ_PDM_CRES"),
+    names_to = "model",
+    values_to = "simulated_discharge"
+  ) %>%
+  mutate(
+    model = recode(
+      model,
+      "SimQ_PDM_CRES" = "PDM_CRES_original",
+      "SimQ_PDM_CRES_qm" = "PDM_CRES_qm"
+    )
+  )
+```
+
+```{r}
+results_pdm_qm <- with_progress({
+  
+  p <- progressor(
+    along = unique(
+      paste(
+        pdm_te_data_qm$gauge_id,
+        pdm_te_data_qm$model
+      )
+    )
+  )
+  
+  pdm_te_data_qm %>%
+    group_by(gauge_id, model) %>%
+    group_split() %>%
+    map_dfr(
+      ~ compute_ete_precip_sim(
+        .x,
+        p,
+        original_quantiles
+      )
+    ) %>%
+    mutate(
+      quantile_scheme = "custom"
+    )
+})
+```
+
+```{r}
+results_pdm_qm
+```
+
+Attach to the final table
+```{r}
+pdm_qm_wide <- results_pdm_qm %>%
+  filter(quantile_scheme == "custom") %>%
+  select(
+    gauge_id,
+    model,
+    ETE_precip_simQ
+  ) %>%
+  pivot_wider(
+    names_from = model,
+    values_from = ETE_precip_simQ
+  )
+```
+
+```{r}
+final_table <- final_table %>%
+  left_join(
+    pdm_qm_wide %>%
+      select(
+        gauge_id,
+        PDM_CRES_qm
+      ),
+    by = "gauge_id"
+  )
+```
+
+```{r}
+names(pdm_qm_wide)
+```
+
+```{r}
+final_table <- final_table %>%
+  left_join(
+    pdm_qm_wide %>%
+      select(gauge_id, PDM_CRES_original),
+    by = "gauge_id"
+  )
+```
+
+
+```{r}
+p_event_smooth <- ggplot(df_event, aes(date)) +
+  geom_line(aes(y = Q_obs, color = "Observed"),
+            linewidth = 1.0) +
+  geom_line(aes(y = SimQ_TOPMODEL, color = "TOPMODEL"),
+            linewidth = 1) +
+  geom_line(aes(y = SimQ_PDM_CRES_smooth, color = "PDM-CRES smoothed"),
+            linewidth = 1.1) +
+  scale_color_manual(
+    values = c(
+      "Observed" = "grey",
+      "TOPMODEL" = "#2C7FB8",
+      "PDM-CRES smoothed" = "lightblue"
+    )
+  ) +
+  labs(
+    x = "Date (year 2002)",
+    y = expression("Specific discharge (mm day"^{-1}*")"),
+    color = NULL
+  ) +
+  theme_bw(base_size = 13) +
+  theme(
+    legend.position = c(0.15, 0.85),
+    legend.background = element_rect(
+      fill = "white",
+      color = "grey60"
+    ),
+    legend.text = element_text(size = 11),
+    axis.title = element_text(size = 13),
+    axis.text = element_text(size = 11),
+    panel.grid.minor = element_blank(),
+    panel.grid.major = element_line(color = "grey90")
+  )
+
+p_event_smooth
+```
+
+```{r}
+ggsave(
+  filename = "event_hydrograph_smoothed.pdf",
+  plot = p_event_smooth,
+  width = 7,
+  height = 4,
+  units = "in"
+)
+```
+
+```{r}
+glimpse(hydro_analysis_df)
+glimpse(final_table_clean)
+```
+
+Check what happens with TOPMODEL
+
+Create a smoothed, quantile mapped and a shifted version of the TS
+
+```{r}
+
+hydro_analysis_df_shifted <- hydro_analysis_df %>%
+  group_by(gauge_id) %>%
+  arrange(date) %>%
+  mutate(
+    SimQ_TOPMODEL_shifted = lag(SimQ_TOPMODEL, 1),
+    
+    SimQ_TOPMODEL_smooth = zoo::rollmean(
+      SimQ_TOPMODEL,
+      k = 3,
+      fill = NA,
+      align = "right"
+    )
+  ) %>%
+  ungroup()
+```
+
+```{r}
+quantile_map <- function(sim, obs) {
+  sim <- sim[!is.na(sim)]
+  obs <- obs[!is.na(obs)]
+
+  sim_rank <- rank(sim, ties.method = "average")
+  sim_prob <- sim_rank / (length(sim) + 1)
+
+  obs_sorted <- sort(obs)
+
+  approx(
+    x = seq(0, 1, length.out = length(obs_sorted)),
+    y = obs_sorted,
+    xout = sim_prob,
+    ties = "ordered"
+  )$y
+}
+```
+
+```{r}
+hydro_analysis_df_qm <- hydro_analysis_df_shifted %>%
+  group_by(gauge_id) %>%
+  mutate(
+    SimQ_TOPMODEL_qm = {
+      mapped <- quantile_map(SimQ_TOPMODEL, Q_obs)
+
+      out <- rep(NA_real_, n())
+      out[!is.na(SimQ_TOPMODEL)] <- mapped
+      out
+    }
+  ) %>%
+  ungroup()
+```
+
+And compute TE in these modified TS
+```{r}
+topmodel_te_data <- hydro_analysis_df_qm %>%
+  select(
+    date, gauge_id, precipitation,
+    SimQ_TOPMODEL,
+    SimQ_TOPMODEL_shifted,
+    SimQ_TOPMODEL_smooth,
+    SimQ_TOPMODEL_qm
+  ) %>%
+  pivot_longer(
+    cols = starts_with("SimQ_TOPMODEL"),
+    names_to = "model",
+    values_to = "simulated_discharge"
+  ) %>%
+  mutate(
+    model = recode(
+      model,
+      "SimQ_TOPMODEL" = "TOPMODEL_original",
+      "SimQ_TOPMODEL_shifted" = "TOPMODEL_shifted",
+      "SimQ_TOPMODEL_smooth" = "TOPMODEL_smooth",
+      "SimQ_TOPMODEL_qm" = "TOPMODEL_qm"
+    )
+  )
+```
+
+
+```{r}
+
+handlers("progress")
+
+results_topmodel_shift <- with_progress({
+  
+  p <- progressor(along = unique(paste(topmodel_te_data$gauge_id,
+                                        topmodel_te_data$model)))
+  
+  topmodel_te_data %>%
+    group_by(gauge_id, model) %>%
+    group_split() %>%
+    map_dfr(~compute_ete_precip_sim(.x, p, original_quantiles)) %>%
+    mutate(quantile_scheme = "custom")
+})
+```
+```{r}
+results_topmodel_shift
+```
+
+
+Attach to the final table
+```{r}
+
+topmodel_ete_wide <- results_topmodel_shift %>%
+  select(gauge_id, model, ETE_precip_simQ) %>%
+  pivot_wider(
+    names_from = model,
+    values_from = ETE_precip_simQ
+  )
+```
+
+```{r}
+topmodel_ete_wide <- topmodel_ete_wide %>%
+  rename(
+    ETE_model_TOPMODEL_original = TOPMODEL_original,
+    ETE_model_TOPMODEL_shifted  = TOPMODEL_shifted,
+    ETE_model_TOPMODEL_smooth   = TOPMODEL_smooth
+  )
+```
+
+```{r}
+final_table_clean <- final_table_clean %>%
+  left_join(topmodel_ete_wide, by = "gauge_id")
+```
+
+
+```{r}
+final_table_clean <- final_table_clean %>%
+  rename(
+    TE_TOPMODEL_original = ETE_model_TOPMODEL_original,
+    TE_TOPMODEL_shifted  = ETE_model_TOPMODEL_shifted,
+    TE_TOPMODEL_smooth   = ETE_model_TOPMODEL_smooth
+  )
+```
+
+```{r}
+final_table_clean <- final_table_clean %>%
+  rename(
+    TE_PDM_CRES_original = ETE_model_PDM_CRES
+  )
+```
+
+
+```{r}
+final_table_clean <- final_table_clean %>%
+  rename(
+    TE_obs = ETE_obs
+  )
+```
+
+```{r}
+final_table_clean <- final_table_clean %>%
+  rename(
+    TE_PDM_CRES_shifted = PDM_CRES_shifted,
+    TE_PDM_CRES_smooth  = PDM_CRES_smooth
+  )
+```
+
+
+Include quantile mapping
+```{r}
+final_table_clean <- final_table_clean %>%
+  left_join(
+    final_table %>% select(gauge_id, PDM_CRES_qm),
+    by = "gauge_id"
+  )
+```
+
+
+```{r}
+final_table_clean <- final_table_clean %>%
+  mutate(PDM_CRES_qm = coalesce(PDM_CRES_qm.x, PDM_CRES_qm.y)) %>%
+  select(-PDM_CRES_qm.x, -PDM_CRES_qm.y)
+```
+
+```{r}
+final_table_clean <- final_table_clean %>%
+  select(-PDM_CRES_qm)
+```
+
+
+```{r}
+topmodel_qm_te <- results_topmodel_shift %>%
+  filter(model == "TOPMODEL_qm") %>%
+  select(gauge_id, ETE_precip_simQ) %>%
+  rename(TE_TOPMODEL_qm = ETE_precip_simQ)
+```
+
+```{r}
+final_table_clean <- final_table_clean %>%
+  left_join(topmodel_qm_te, by = "gauge_id")
+```
+
+```{r}
+final_table_clean <- final_table_clean %>%
+  mutate(
+    TE_TOPMODEL_smooth   = TE_TOPMODEL_smooth   / 2
+  )
+```
+
+
+```{r}
+glimpse(final_table_clean)
+names(final_table_clean)
+```
+
+
+Plot the TE differences in both models
+
+```{r}
+
+make_panel <- function(data, panel_name,
+                       topmodel_col,
+                       pdm_col) {
+  
+  data %>%
+    select(
+      baseflow_index,
+      TE_obs,
+      all_of(topmodel_col),
+      all_of(pdm_col)
+    ) %>%
+    rename(
+      Observed = TE_obs,
+      TOPMODEL = all_of(topmodel_col),
+      PDM = all_of(pdm_col)
+    ) %>%
+    pivot_longer(
+      cols = c(Observed, TOPMODEL, PDM),
+      names_to = "series",
+      values_to = "TE"
+    ) %>%
+    mutate(panel = panel_name)
+}
+```
+
+```{r}
+te_plot <- bind_rows(
+  make_panel(final_table_clean, "Original",
+             "TE_TOPMODEL_original",
+             "TE_PDM_CRES_original"),
+  
+  make_panel(final_table_clean, "Shifted",
+             "TE_TOPMODEL_shifted",
+             "TE_PDM_CRES_shifted"),
+  
+  make_panel(final_table_clean, "Smoothed",
+             "TE_TOPMODEL_smooth",
+             "TE_PDM_CRES_smooth"),
+  
+  make_panel(final_table_clean, "Quantile mapped",
+             "TE_TOPMODEL_qm",
+             "TE_PDM_CRES_qm")
+)
+```
+
+
+```{r}
+te_plot <- te_plot %>%
+  mutate(series = case_when(
+    series == "Observed" ~ "Observed",
+    series == "TOPMODEL" ~ "TOPMODEL",
+    series == "PDM" ~ "PDM-CRES",
+    TRUE ~ series
+  ))
+```
+
+
+```{r}
+te_plot %>%
+  select(panel, baseflow_index, series, TE)
+```
+
+
+```{r}
+colors_te <- c(
+  "Observed" = "grey40",
+  "TOPMODEL" = "#2C7FB8",
+  "PDM-CRES" = "lightblue"
+)
+
+p_te_comp <- ggplot(te_plot,
+                    aes(x = baseflow_index,
+                        y = TE,
+                        color = series,
+                        group = series)) +
+  
+  geom_line(linewidth = 0.8) +
+  geom_point(size = 2.5) +
+  
+  facet_wrap(~panel, nrow = 1) +
+  
+  scale_color_manual(values = colors_te) +
+  
+  labs(
+    x = "Baseflow index",
+    y = "Transfer entropy",
+    color = NULL
+  ) +
+  
+  theme_bw(base_size = 14) +
+  theme(
+    aspect.ratio = 1,
+    strip.background = element_blank(),
+    strip.text = element_text(face = "bold", size = 14),
+    axis.title = element_text(size = 14),
+    axis.text = element_text(size = 12),
+    legend.position = "bottom",
+    panel.grid.minor = element_blank()
+  )
+
+p_te_comp
+```
+
+```{r}
+ggsave(
+  filename = "TE_comparison_panels.pdf",
+  plot = p_te_comp,
+  width = 12,
+  height = 4
+)
+```
+
+
+```{r}
+saveRDS(final_table_clean, "final_TE_table.rds")
+
+write.csv(final_table_clean, "final_TE_table.csv", row.names = FALSE)
+```
+
+Visualize quantile mapping
+```{r}
+
+gauge_example <- final_table_clean %>%
+  pull(gauge_id) %>%
+  unique() %>%
+  .[1]
+
+df_ex <- hydro_analysis_df %>%
+  filter(gauge_id == gauge_example) %>%
+  select(date, SimQ_TOPMODEL, Q_obs) %>%
+  filter(!is.na(SimQ_TOPMODEL), !is.na(Q_obs))
+
+# Quantile mapping
+sim_cdf_fun <- ecdf(df_ex$SimQ_TOPMODEL)
+
+obs_sorted <- sort(df_ex$Q_obs)
+
+df_ex$qm_value <- approx(
+  x = seq(0, 1, length.out = length(obs_sorted)),
+  y = obs_sorted,
+  xout = sim_cdf_fun(df_ex$SimQ_TOPMODEL)
+)$y
+```
+
+```{r}
+df_long_before <- df_ex %>%
+  select(SimQ_TOPMODEL, Q_obs) %>%
+  pivot_longer(cols = everything(),
+               names_to = "series",
+               values_to = "Q")
+
+ggplot(df_long_before, aes(x = Q, fill = series)) +
+  geom_histogram(alpha = 0.5, bins = 30, position = "identity") +
+  labs(
+    x = "Discharge",
+    y = "Frequency",
+    title = "Before QM: Simulated vs Observed Discharge Distribution"
+  ) +
+  theme_minimal()
+```
+```{r}
+df_long_after <- df_ex %>%
+  select(qm_value, Q_obs) %>%
+  rename(QM = qm_value) %>%
+  pivot_longer(cols = everything(),
+               names_to = "series",
+               values_to = "Q")
+
+ggplot(df_long_after, aes(x = Q, fill = series)) +
+  geom_histogram(alpha = 0.5, bins = 30, position = "identity") +
+  labs(
+    x = "Discharge",
+    y = "Frequency",
+    title = "After QM: QM-Adjusted vs Observed Distribution"
+  ) +
+  theme_minimal()
+```
+
+```{r}
+
+df_ex_ecdf <- df_ex %>%
+  arrange(SimQ_TOPMODEL)
+
+sim_ecdf_fun <- ecdf(df_ex$SimQ_TOPMODEL)
+obs_ecdf_fun <- ecdf(df_ex$Q_obs)
+qm_ecdf_fun  <- ecdf(df_ex$qm_value)
+
+grid <- seq(
+  min(df_ex$SimQ_TOPMODEL),
+  max(df_ex$SimQ_TOPMODEL),
+  length.out = 200
+)
+
+ecdf_df <- data.frame(
+  x = grid,
+  Simulated = sim_ecdf_fun(grid),
+  Observed = obs_ecdf_fun(grid),
+  QM = qm_ecdf_fun(grid)
+)
+
+ecdf_long <- ecdf_df %>%
+  pivot_longer(cols = -x,
+               names_to = "series",
+               values_to = "cdf")
+```
+
+```{r}
+ggplot(ecdf_long, aes(x = x, y = cdf, color = series)) +
+  geom_line(linewidth = 1) +
+  labs(
+    x = "Discharge",
+    y = "CDF",
+    title = "ECDF: Simulated vs QM vs Observed"
+  ) +
+  theme_minimal()
+```
+
+

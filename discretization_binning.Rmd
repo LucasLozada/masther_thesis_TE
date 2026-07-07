@@ -420,7 +420,6 @@ p_map <- ggplot() +
   coord_sf(xlim = c(-8, 2), ylim = c(49, 61)) +
   
   labs(
-    #title = "Quality-Controlled Extreme Catchments (n = 15)",
     x = NULL,
     y = NULL
   ) +
@@ -444,8 +443,8 @@ ggsave(
 
 
 Test different quantiles division for TE from P to Q
-```{r}
 
+```{r}
 # Get unique gauge_ids from filtered_timeseries
 extreme_ids <- unique(filtered_timeseries$gauge_id)
 
@@ -626,6 +625,7 @@ all_ete_results %>%
   )
 
 ```
+
 ```{r}
 quantile_order <- c(
   "5-95%",
@@ -734,7 +734,6 @@ For bins bigger than 10, the computation of TE is not reliable in all of the cat
 Try to decide a good binning based just on the data. First the zeros
 
 ```{r}
-
 # Extreme catchment data
 extreme_precip <- filtered_timeseries$precipitation
 extreme_pet <- filtered_timeseries$pet
@@ -758,6 +757,7 @@ summarize_zeros(extreme_pet, "PET")
 summarize_zeros(extreme_discharge, "Discharge")
 
 ```
+
 So, for P the first bin should be around 32%, for PET around 4% and for Q, the first bin should be around 5-6%
 
 What about high extremes?
@@ -830,7 +830,6 @@ print(ete_results)
 
 For all extreme catchments
 ```{r}
-
 # Parameters
 percentiles_to_test <- c(90, 92.5, 95, 97.5, 99)
 nboot <- 100
@@ -975,7 +974,6 @@ ggplot(ete_summary, aes(x = quantiles, y = mean_ete, group = 1)) +
     axis.text.x = element_text(angle = 30, hjust = 1)
   )
 
-
 # Combine results in one summary list
 stability_results <- list(
   ete_stability = ete_stability,
@@ -991,7 +989,6 @@ The results are very stable. 95% is an acceptable threshold.
 
 Let's check with PET
 ```{r}
-
 # Select extreme catchments
 extreme_ids <- unique(filtered_timeseries$gauge_id)
 
@@ -1366,6 +1363,7 @@ cat("Adjusted numeric values (PET & Q):", round(adjusted_bins_pet$values,3), "\n
 We now have the best percentiles division for the computations. Save the results
 ```{r}
 # Prepare adjusted bins 
+
 # P + Q
 adjusted_PQ_percentiles <- unique(round(adjusted_bins$percentiles, 2))
 adjusted_PQ_values      <- unique(round(adjusted_bins$values, 3))

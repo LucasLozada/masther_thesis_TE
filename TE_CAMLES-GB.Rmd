@@ -1,0 +1,977 @@
+---
+title: "TE computation in CAMELS-GB data"
+output: html_notebook
+---
+ 
+
+```{r}
+# Load libraries
+library(ncdf4)
+library(tidync)
+library(tidyverse)  
+library(stars)
+library(terra)
+library(scales)
+library(purrr)
+library(progressr)
+library(knitr)
+library(ggplot2)
+library(rnaturalearth)
+library(rnaturalearthdata)
+library(dplyr)
+
+library(maps)
+library(patchwork)
+library(purrr)
+library(tibble)
+library(RTransferEntropy)
+library(tidyr)
+library(patchwork)
+
+```
+
+Read the CAMELS-GB data
+
+```{r}
+
+# Define directories
+data_dir <- "C:/.../8344e4f3-d2ea-44f5-8afa-86d2987543a9/data"
+timeseries_folder <- file.path(data_dir, "timeseries")
+
+# Helper function to load one catchment time series with gauge_id
+load_catchment_timeseries <- function(file_path) {
+  read_csv(file_path, show_col_types = FALSE) %>%
+    mutate(gauge_id = as.numeric(str_extract(basename(file_path), "(?<=timeseries_)\\d+(?=_)")))
+}
+
+# Load topographic attributes and remove unwanted catchments
+topo_data <- read_csv(file.path(data_dir, "CAMELS_GB_topographic_attributes.csv"), show_col_types = FALSE) %>%
+  dplyr::filter(!gauge_id %in% c(18011, 26006))
+
+# Load all catchment time series and remove unwanted catchments
+all_timeseries <- list.files(timeseries_folder, pattern = "\\.csv$", full.names = TRUE) %>%
+  map_dfr(load_catchment_timeseries) %>%
+  dplyr::filter(!gauge_id %in% c(18011, 26006))
+
+# Peek at combined data
+glimpse(all_timeseries)
+
+```
+
+Topographic data glimpse
+```{r}
+# Quick glimpse of variable names and types
+glimpse(topo_data)
+
+# Summary of numeric variables
+topo_data %>%
+  summarise(across(where(is.numeric), list(
+    min = ~min(.x, na.rm = TRUE),
+    mean = ~mean(.x, na.rm = TRUE),
+    max = ~max(.x, na.rm = TRUE)
+  )))
+
+```
+
+Time series glimpse
+```{r}
+# Quick glimpse of all columns and types
+glimpse(all_timeseries)
+
+# Summary of numeric columns
+all_timeseries %>%
+  summarise(across(where(is.numeric), list(
+    min = ~min(.x, na.rm = TRUE),
+    mean = ~mean(.x, na.rm = TRUE),
+    max = ~max(.x, na.rm = TRUE)
+  )))
+  
+# See first few rows
+head(all_timeseries)
+
+```
+
+Compute TE from P to obsQ with computed percentiles
+With progress bar
+```{r}
+
+# enable console progress bar once
+handlers("progress")
+
+# TE computation for one catchment (with progress update) ---
+compute_ete_precip <- function(df, p) {
+  df_clean <- na.omit(df[, c("precipitation", "discharge_spec", "gauge_id")])
+  gauge_id <- unique(df$gauge_id)[1]
+  
+  # update progress bar
+  p()
+
+  if (nrow(df_clean) < 50) {
+    return(tibble(
+      gauge_id = gauge_id,
+      ETE_precip_discharge = NA_real_
+    ))
+  }
+  
+  result <- safe_calc_ete(
+    x = df_clean$precipitation,
+    y = df_clean$discharge_spec,
+    lx = 1, ly = 1,
+    entropy = "Shannon",
+    type = "quantiles",
+    quantiles = c(31.6, 46, 55, 66.67, 76, 88, 95),
+    shuffles = 100
+  )
+  
+  tibble(
+    gauge_id = gauge_id,
+    ETE_precip_discharge = result$result %||% NA_real_
+  )
+}
+
+# Run for all catchments with progress bar
+results_ete <- with_progress({
+  p <- progressor(along = unique(all_timeseries$gauge_id))
+  
+  all_timeseries %>%
+    group_split(gauge_id) %>%
+    map_dfr(~compute_ete_precip(.x, p))
+})
+
+```
+
+Compute TE from PET to obsQ
+```{r}
+
+# TE computation for PET to Q
+compute_ete_pet <- function(df, p) {
+  df_clean <- na.omit(df[, c("pet", "discharge_spec", "gauge_id")])
+  gauge_id <- unique(df$gauge_id)[1]
+  
+  # update progress bar
+  p()
+  
+  if (nrow(df_clean) < 50) {
+    return(tibble(
+      gauge_id = gauge_id,
+      ETE_pet_discharge = NA_real_
+    ))
+  }
+  
+  result <- safe_calc_ete(
+    x = df_clean$pet,
+    y = df_clean$discharge_spec,
+    lx = 1, ly = 1,
+    entropy = "Shannon",
+    type = "quantiles",
+    quantiles = c(5.5, 27, 40, 53, 66.67, 84, 95),
+    shuffles = 100
+  )
+  
+  tibble(
+    gauge_id = gauge_id,
+    ETE_pet_discharge = result$result %||% NA_real_
+  )
+}
+
+# Run for all catchments with progress bar
+results_ete_pet <- with_progress({
+  p <- progressor(along = unique(all_timeseries$gauge_id))
+  
+  all_timeseries %>%
+    group_split(gauge_id) %>%
+    map_dfr(~compute_ete_pet(.x, p))
+})
+
+```
+
+Save the results
+```{r}
+# Save ETE results as CSV
+write_csv(results_ete, "ETE_precip_discharge_results.csv")
+write_csv(results_ete_pet, "ETE_pet_discharge_results.csv")
+
+# save as RDS
+saveRDS(results_ete, "ETE_precip_discharge_results.rds")
+saveRDS(results_ete_pet, "ETE_pet_discharge_results.rds")
+
+```
+
+For comparison: Different drivers implicitly included in PET
+
+generalized function
+```{r}
+compute_ete_driver <- function(df, driver, p) {
+  
+  df_clean <- na.omit(df[, c(driver, "discharge_spec", "gauge_id")])
+  gauge_id <- unique(df$gauge_id)[1]
+  
+  # update progress bar
+  p()
+
+  if (nrow(df_clean) < 50) {
+    return(tibble(
+      gauge_id = gauge_id,
+      !!paste0("ETE_", driver, "_discharge") := NA_real_
+    ))
+  }
+  
+  result <- safe_calc_ete(
+    x = df_clean[[driver]],
+    y = df_clean$discharge_spec,
+    lx = 1, ly = 1,
+    entropy = "Shannon",
+    type = "quantiles",
+    #quantiles = c(33.33, 66.67),
+    quantiles = c(5.5, 27, 40, 53, 66.67, 84, 95),
+    shuffles = 100
+  )
+  
+  tibble(
+    gauge_id = gauge_id,
+    !!paste0("ETE_", driver, "_discharge") := result$result %||% NA_real_
+  )
+}
+```
+
+define variables
+```{r}
+drivers <- c(
+  "temperature",
+  "windspeed",
+  "humidity",
+  "shortwave_rad",
+  "longwave_rad"
+)
+```
+
+loop over variables
+```{r}
+ete_driver_results <- map_dfr(drivers, function(driver_name) {
+  
+  message("Processing: ", driver_name)
+  
+  with_progress({
+    
+    p <- progressor(along = unique(all_timeseries$gauge_id))
+    
+    all_timeseries %>%
+      group_split(gauge_id) %>%
+      map_dfr(~compute_ete_driver(.x, driver_name, p))
+  })
+})
+```
+
+```{r}
+ete_driver_wide <- ete_driver_results %>%
+  group_by(gauge_id) %>%
+  summarise(across(everything(), ~first(na.omit(.))), .groups = "drop")
+```
+
+
+Save the TE results
+```{r}
+# Save as CSV
+write_csv(results_ete_temp, "ETE_temp_discharge_results.csv")
+write_csv(results_ete_wind, "ETE_wind_discharge_results.csv")
+write_csv(results_ete_humidity, "ETE_humidity_discharge_results.csv")
+write_csv(results_ete_swrad, "ETE_swrad_discharge_results.csv")
+write_csv(results_ete_lwrad, "ETE_lwrad_discharge_results.csv")
+
+# Save as RDS (faster reload)
+saveRDS(results_ete_temp, "ETE_temp_discharge_results.rds")
+saveRDS(results_ete_wind, "ETE_wind_discharge_results.rds")
+saveRDS(results_ete_humidity, "ETE_humidity_discharge_results.rds")
+saveRDS(results_ete_swrad, "ETE_swrad_discharge_results.rds")
+saveRDS(results_ete_lwrad, "ETE_lwrad_discharge_results.rds")
+```
+
+
+Load them
+```{r}
+results_ete <- readRDS("ETE_precip_discharge_results.rds")
+results_ete_pet <- readRDS("ETE_pet_discharge_results.rds")
+results_ete_temp      <- readRDS("ETE_temp_discharge_results.rds")
+results_ete_wind      <- readRDS("ETE_wind_discharge_results.rds")
+results_ete_humidity  <- readRDS("ETE_humidity_discharge_results.rds")
+results_ete_swrad     <- readRDS("ETE_swrad_discharge_results.rds")
+results_ete_lwrad     <- readRDS("ETE_lwrad_discharge_results.rds")
+
+```
+
+Merge all drivers results
+```{r}
+library(dplyr)
+library(purrr)
+
+ete_drivers_all <- list(
+  results_ete_pet %>% rename(ETE_pet = ETE_pet_discharge),
+  results_ete_temp %>% rename(ETE_temp = ETE_temp_discharge),
+  results_ete_wind %>% rename(ETE_wind = ETE_wind_discharge),
+  results_ete_humidity %>% rename(ETE_humidity = ETE_humidity_discharge),
+  results_ete_swrad %>% rename(ETE_swrad = ETE_swrad_discharge),
+  results_ete_lwrad %>% rename(ETE_lwrad = ETE_lwrad_discharge)
+) %>%
+  reduce(left_join, by = "gauge_id")
+```
+
+```{r}
+ete_long <- ete_drivers_all %>%
+  pivot_longer(
+    cols = starts_with("ETE_"),
+    names_to = "driver_type",
+    values_to = "ETE"
+  ) %>%
+  mutate(
+    driver_type = recode(driver_type,
+      ETE_pet      = "TE (PET → Q)",
+      ETE_temp     = "TE (Temp → Q)",
+      ETE_wind     = "TE (Wind → Q)",
+      ETE_humidity = "TE (Humidity → Q)",
+      ETE_swrad    = "TE (SW Rad → Q)",
+      ETE_lwrad    = "TE (LW Rad → Q)"
+    )
+  )
+```
+
+```{r}
+ete_long <- ete_long %>%
+  mutate(driver_type = reorder(driver_type, ETE, median, na.rm = TRUE))
+```
+
+```{r}
+p <- ggplot(ete_long, aes(x = driver_type, y = ETE, fill = driver_type)) +
+  geom_violin(trim = FALSE, alpha = 0.6) +
+  geom_boxplot(width = 0.1, fill = "white", outlier.size = 1.2) +
+  theme_minimal(base_size = 14) +
+  labs(
+    x = "Driver",
+    y = "TE"
+  ) +
+  theme(
+    legend.position = "none",
+    axis.text.x = element_text(face = "bold", size = 11, angle = 30, hjust = 1)
+  )
+
+p
+```
+
+```{r}
+ggsave(
+  filename = "C:/.../figures/TE_drivers_violin.pdf",
+  plot = p,
+  device = cairo_pdf,
+  width = 10,
+  height = 6
+)
+```
+
+Compare the statistics
+```{r}
+
+ete_summary <- ete_long %>%
+  group_by(driver_type) %>%
+  summarise(
+    n = n(),
+    mean_TE = mean(ETE, na.rm = TRUE),
+    median_TE = median(ETE, na.rm = TRUE),
+    sd_TE = sd(ETE, na.rm = TRUE),
+    min_TE = min(ETE, na.rm = TRUE),
+    max_TE = max(ETE, na.rm = TRUE),
+    q25 = quantile(ETE, 0.25, na.rm = TRUE),
+    q75 = quantile(ETE, 0.75, na.rm = TRUE)
+  ) %>%
+  arrange(desc(median_TE))
+```
+
+```{r}
+print(ete_summary)
+kable(ete_summary, digits = 3, caption = "Summary statistics of TE by driver")
+```
+
+```{r}
+str(results_ete)
+str(results_ete_pet)
+```
+
+Take TE results from P and PET to obsQ and merge them with topographic data
+```{r}
+# Merge precip TE
+topo_ete_precip <- topo_data %>%
+  left_join(results_ete, by = "gauge_id")
+
+# Merge PET TE
+topo_ete_pet <- topo_data %>%
+  left_join(results_ete_pet, by = "gauge_id")
+
+```
+
+
+Glimpse of the results
+```{r}
+# Quick glimpse of Precip TE values
+topo_ete_precip %>%
+  select(gauge_id, gauge_name, ETE_precip_discharge) %>%
+  arrange(desc(ETE_precip_discharge)) %>%
+  print(n = 20)  # show top 20
+
+# Quick glimpse of PET TE values
+topo_ete_pet %>%
+  select(gauge_id, gauge_name, ETE_pet_discharge) %>%
+  arrange(desc(ETE_pet_discharge)) %>%
+  print(n = 20)
+
+```
+
+
+For comparison, load the results with different quantiles schemes
+
+Load the results
+```{r}
+results_ete_all_long <- readRDS("ETE_results_final/ETE_all_long.rds")
+results_ete_all_wide <- readRDS("ETE_results_final/ETE_all_wide.rds")
+```
+
+glimpse
+```{r}
+# Glimpse the long-format results
+glimpse(results_ete_all_long)
+
+# A quick look at the first few rows
+head(results_ete_all_long)
+
+# Glimpse the wide-format results
+glimpse(results_ete_all_wide)
+head(results_ete_all_wide)
+
+# Check dimensions and column names
+dim(results_ete_all_long)
+colnames(results_ete_all_long)
+
+dim(results_ete_all_wide)
+colnames(results_ete_all_wide)
+
+```
+
+Check the custom discretization scheme in the map
+```{r}
+ete_custom <- results_ete_all_wide %>%
+  filter(driver == "precip") %>%
+  select(gauge_id, Terciles)
+```
+
+```{r}
+uk_map_custom <- topo_data %>%
+  left_join(ete_custom, by = "gauge_id")
+```
+
+
+Include histogram
+
+```{r}
+
+p_map <- ggplot() +
+  borders("world", regions = "UK", fill = "grey95", color = "black") +
+  
+  geom_point(
+    data = uk_map_custom,
+    aes(x = gauge_lon, y = gauge_lat, color = Terciles),
+    size = 1.8
+  ) +
+  
+  scale_color_viridis_c(
+    option = "plasma",
+    
+    guide = guide_colorbar(
+      barheight = unit(6, "cm"),
+      barwidth = unit(0.6, "cm")
+    )
+  ) +
+  
+  coord_quickmap(xlim = c(-8, 2), ylim = c(49, 59)) +
+  
+  theme_void(base_size = 14) +
+  
+  labs(
+    color = "TE(P→obsQ)"
+  ) +
+  
+  theme(
+    legend.title = element_text(size = 15),
+    legend.text = element_text(size = 13),
+    legend.key.height = unit(1.2, "cm")
+  )
+```
+
+Histogram
+```{r}
+p_hist <- ggplot(uk_map_custom, aes(x = Terciles)) +
+  
+  geom_histogram(
+    bins = 20,
+    fill = "steelblue",
+    color = "black",
+    alpha = 0.8
+  ) +
+  
+  theme_minimal(base_size = 13) +
+  
+  theme(
+    panel.grid = element_blank(),
+    plot.background = element_rect(fill = "white", color = "black"),
+    
+    axis.title = element_text(size = 15),
+    axis.text = element_text(size = 13)
+  ) +
+  
+  labs(
+    x = "TE(P→obsQ)",
+    y = "Frequency"
+  )
+```
+
+```{r}
+final_plot <- p_map / p_hist +
+  plot_layout(heights = c(3, 1))
+
+final_plot
+```
+
+
+```{r}
+
+ggsave(
+  filename = "C:/.../figures/TE_P_map_hist.pdf",
+  plot = final_plot,
+  device = cairo_pdf,
+  width = 7,
+  height = 9
+)
+```
+
+Same thing, with PET
+```{r}
+ete_custom_pet <- results_ete_all_wide %>%
+  filter(driver == "pet") %>%
+  select(gauge_id, Terciles)
+```
+
+```{r}
+uk_map_custom_pet <- topo_data %>%
+  left_join(ete_custom_pet, by = "gauge_id")
+```
+
+```{r}
+
+p_map_pet <- ggplot() +
+  borders("world", regions = "UK", fill = "grey95", color = "black") +
+  
+  geom_point(
+    data = uk_map_custom_pet,
+    aes(x = gauge_lon, y = gauge_lat, color = Terciles),
+    size = 1.8
+  ) +
+  
+  scale_color_viridis_c(
+    option = "plasma",
+    
+    guide = guide_colorbar(
+      barheight = unit(6, "cm"),
+      barwidth = unit(0.6, "cm")
+    )
+  ) +
+  
+  coord_quickmap(xlim = c(-8, 2), ylim = c(49, 59)) +
+  
+  theme_void(base_size = 14) +
+  
+  labs(
+    color = "TE(PET→obsQ)"
+  ) +
+  
+  theme(
+    legend.title = element_text(size = 15),
+    legend.text = element_text(size = 13),
+    legend.key.height = unit(1.2, "cm")
+  )
+```
+
+```{r}
+p_hist_pet <- ggplot(uk_map_custom_pet, aes(x = Terciles)) +
+  
+  geom_histogram(
+    bins = 20,
+    fill = "steelblue",
+    color = "black",
+    alpha = 0.8
+  ) +
+  
+  theme_minimal(base_size = 13) +
+  
+  theme(
+    panel.grid = element_blank(),
+    plot.background = element_rect(fill = "white", color = "black"),
+    
+    axis.title = element_text(size = 15),
+    axis.text = element_text(size = 13)
+  ) +
+  
+  labs(
+    x = "TE(PET→obsQ)",
+    y = "Frequency"
+  )
+```
+
+```{r}
+final_plot_pet <- p_map_pet / p_hist_pet +
+  plot_layout(heights = c(3, 1))
+
+final_plot_pet
+```
+
+```{r}
+ggsave(
+  filename = "C:/.../figures/TE_PET_map_hist.pdf",
+  plot = final_plot_pet,
+  device = cairo_pdf,
+  width = 7,
+  height = 9
+)
+```
+
+
+Check how the quantile schemes differ
+```{r}
+
+scheme_order <- c(
+  "5-95%",
+  "Terciles",
+  "Quartiles",
+  "Quintiles",
+  "Custom bins",
+  "Deciles",
+  ">12 bins"
+)
+
+```
+
+```{r}
+
+results_ete_all_long <- results_ete_all_long %>%
+  mutate(
+    scheme = case_when(
+      scheme == "20 bins"   ~ ">12 bins",
+      scheme == "Septiles"  ~ "Custom bins",
+      TRUE                  ~ scheme
+    )
+  ) %>%
+  # Drop redundant scheme
+  filter(scheme != "Extreme tails") %>%
+  # Apply meaningful order
+  mutate(
+    scheme = factor(scheme, levels = scheme_order)
+  )
+
+```
+
+Check the statistics
+for TE from P to Q
+```{r}
+
+ete_summary_precip <- results_ete_all_long %>%
+  filter(driver == "precip") %>%
+  group_by(scheme) %>%
+  summarise(
+    n      = sum(!is.na(ETE)),
+    min    = min(ETE, na.rm = TRUE),
+    q25    = quantile(ETE, 0.25, na.rm = TRUE),
+    median = median(ETE, na.rm = TRUE),
+    mean   = mean(ETE, na.rm = TRUE),
+    q75    = quantile(ETE, 0.75, na.rm = TRUE),
+    max    = max(ETE, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+ete_summary_precip
+
+```
+
+For TE from PET to Q
+```{r}
+ete_summary_pet <- results_ete_all_long %>%
+  filter(driver == "pet") %>%
+  group_by(scheme) %>%
+  summarise(
+    n      = sum(!is.na(ETE)),
+    min    = min(ETE, na.rm = TRUE),
+    q25    = quantile(ETE, 0.25, na.rm = TRUE),
+    median = median(ETE, na.rm = TRUE),
+    mean   = mean(ETE, na.rm = TRUE),
+    q75    = quantile(ETE, 0.75, na.rm = TRUE),
+    max    = max(ETE, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+ete_summary_pet
+
+```
+
+Visualize the values for the different binning schemes
+```{r}
+
+results_ete_all_long <- results_ete_all_long %>%
+  mutate(
+    scheme = factor(scheme, levels = scheme_order)
+  )
+
+
+ggplot(
+  results_ete_all_long %>% filter(driver == "precip"),
+  aes(x = scheme, y = ETE)
+) +
+  geom_boxplot(outlier.alpha = 0.3) +
+  theme_minimal(base_size = 14) +
+  labs(
+    x = "Discretization scheme",
+    y = "TE (P->obsQ)"
+  )
+
+```
+
+```{r}
+
+results_ete_all_long <- results_ete_all_long %>%
+  mutate(
+    scheme = factor(scheme, levels = scheme_order)
+  )
+
+
+ggplot(
+  results_ete_all_long %>% filter(driver == "pet"),
+  aes(x = scheme, y = ETE)
+) +
+  geom_boxplot(outlier.alpha = 0.3) +
+  theme_minimal(base_size = 14) +
+  labs(
+    x = "Discretization scheme",
+    y = "TE(PET->obsQ)"
+  )
+
+```
+
+
+Function to compute ETE with different quantizations
+Check different quantiles discretizations
+```{r}
+
+# safe wrapper
+safe_calc_ete <- purrr::safely(calc_ete)
+
+# Define discretization schemes
+quantile_schemes <- list(
+  `5-95%`        = c(5, 95),
+  Quartiles      = c(5, 25, 75, 95),
+  `Extreme tails`= c(5, 25, 75, 95),
+  Terciles       = c(33.33, 66.67),
+  Septiles       = c(1, 5, 25, 50, 75, 95, 99),
+  Quintiles      = c(0, 20, 40, 60, 80, 100),
+  Deciles        = seq(0, 100, by = 10),
+  `20 bins`      = seq(0, 100, by = 5)
+)
+
+# Worker for one catchment
+compute_ete_all_schemes_one <- function(df_one, shuffles = 100) {
+  g <- unique(df_one$gauge_id)[1]
+
+  df_clean <- df_one %>%
+    transmute(
+      precipitation  = as.numeric(precipitation),
+      discharge_spec = as.numeric(discharge_spec)
+    ) %>%
+    filter(is.finite(precipitation), is.finite(discharge_spec)) %>%
+    tidyr::drop_na()
+
+  if (nrow(df_clean) < 50) {
+    return(tibble(
+      gauge_id = g,
+      scheme   = names(quantile_schemes),
+      ETE      = NA_real_
+    ))
+  }
+
+  map2_dfr(
+    quantile_schemes, names(quantile_schemes),
+    ~{
+      res <- safe_calc_ete(
+        x = df_clean$precipitation,
+        y = df_clean$discharge_spec,
+        lx = 1, ly = 1,
+        entropy = "Shannon",
+        type = "quantiles",
+        quantiles = .x,
+        shuffles = shuffles
+      )
+      tibble(
+        gauge_id = g,
+        scheme   = .y,
+        ETE      = res$result %||% NA_real_
+      )
+    }
+  )
+}
+
+# Run for all catchments
+results_ete_multi_long <- all_timeseries %>%
+  group_split(gauge_id) %>%
+  map_dfr(compute_ete_all_schemes_one)
+
+# Wide format (one column per scheme)
+results_ete_multi_wide <- results_ete_multi_long %>%
+  pivot_wider(names_from = scheme, values_from = ETE)
+
+# Quick peek
+glimpse(results_ete_multi_long)
+glimpse(results_ete_multi_wide)
+
+```
+
+Save it
+```{r}
+# Save as CSV
+write.csv(results_ete_multi_long, "ETE_results_long.csv", row.names = FALSE)
+write.csv(results_ete_multi_wide, "ETE_results_wide.csv", row.names = FALSE)
+
+# Save as RDS 
+saveRDS(results_ete_multi_long, "ETE_results_long.rds")
+saveRDS(results_ete_multi_wide, "ETE_results_wide.rds")
+
+```
+
+
+Do the same with PET
+
+```{r}
+
+# Redefine safe wrapper and quantile schemes
+safe_calc_ete <- purrr::safely(calc_ete)
+
+quantile_schemes <- list(
+  `5-95%`        = c(5, 95),
+  Quartiles      = c(5, 25, 75, 95),
+  Terciles       = c(33.33, 66.67),
+  Septiles       = c(1, 5, 25, 50, 75, 95, 99),
+  Quintiles      = c(0, 20, 40, 60, 80, 100),
+  Deciles        = seq(0, 100, by = 10)
+)
+
+# Worker for one catchment, generic driver variable
+compute_ete_all_schemes_one <- function(df_one, driver_col, shuffles = 100) {
+  g <- unique(df_one$gauge_id)[1]
+  
+  df_clean <- df_one %>%
+    transmute(
+      driver         = as.numeric(.data[[driver_col]]),
+      discharge_spec = as.numeric(discharge_spec)
+    ) %>%
+    filter(is.finite(driver), is.finite(discharge_spec)) %>%
+    tidyr::drop_na()
+  
+  if (nrow(df_clean) < 50) {
+    return(tibble(
+      gauge_id = g,
+      scheme   = names(quantile_schemes),
+      ETE      = NA_real_,
+      driver   = driver_col
+    ))
+  }
+  
+  map2_dfr(
+    quantile_schemes, names(quantile_schemes),
+    ~{
+      res <- safe_calc_ete(
+        x = df_clean$driver,
+        y = df_clean$discharge_spec,
+        lx = 1, ly = 1,
+        entropy = "Shannon",
+        type = "quantiles",
+        quantiles = .x,
+        shuffles = shuffles
+      )
+      tibble(
+        gauge_id = g,
+        scheme   = .y,
+        ETE      = res$result %||% NA_real_,
+        driver   = driver_col
+      )
+    }
+  )
+}
+
+# Run for PET → Q 
+results_ete_pet_long <- all_timeseries %>%
+  group_split(gauge_id) %>%
+  map_dfr(~ compute_ete_all_schemes_one(.x, driver_col = "pet"))
+
+results_ete_pet_wide <- results_ete_pet_long %>%
+  pivot_wider(names_from = scheme, values_from = ETE) %>%
+  mutate(driver = "pet")
+
+# Load previously saved precip results
+results_ete_precip_long <- readRDS("ETE_results_long.rds") %>%
+  mutate(driver = "precip")
+
+results_ete_precip_wide <- readRDS("ETE_results_wide.rds") %>%
+  mutate(driver = "precip")
+
+# Combine both drivers
+results_ete_all_long <- bind_rows(results_ete_precip_long, results_ete_pet_long)
+results_ete_all_wide <- bind_rows(results_ete_precip_wide, results_ete_pet_wide)
+
+# Save combined results
+write.csv(results_ete_all_long, "ETE_results_all_long.csv", row.names = FALSE)
+write.csv(results_ete_all_wide, "ETE_results_all_wide.csv", row.names = FALSE)
+
+saveRDS(results_ete_all_long, "ETE_results_all_long.rds")
+saveRDS(results_ete_all_wide, "ETE_results_all_wide.rds")
+
+```
+
+
+take a glimpse of the results
+```{r}
+# Quick glance at the structure
+glimpse(results_ete_all_long)
+
+# First few rows
+head(results_ete_all_long)
+
+# How many gauges per driver and scheme?
+results_ete_all_long %>%
+  count(driver, scheme)
+
+# Quick summaries
+results_ete_all_long %>%
+  group_by(driver, scheme) %>%
+  summarise(
+    n = n(),
+    mean_ETE = mean(ETE, na.rm = TRUE),
+    sd_ETE   = sd(ETE, na.rm = TRUE),
+    min_ETE  = min(ETE, na.rm = TRUE),
+    max_ETE  = max(ETE, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+```
+
+
+```{r}
+# Base R
+unique(results_ete_all_long$driver)
+
+# Or using dplyr
+library(dplyr)
+results_ete_all_long %>%
+  distinct(driver)
+
+```
+

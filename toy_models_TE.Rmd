@@ -1,23 +1,31 @@
 ---
-title: "RTransferEntropy Test"
+title: "RTransferEntropy Toy Models"
 output: html_notebook
 ---
+
+
+
+Load the required libraries
+
+```{r}
+library(data.table)
+library(gridExtra)
+library(RTransferEntropy)
+library(ggplot2)
+library(patchwork)
+```
 
 Start with a simple sequence
 
 ```{r}
-# Load the required package
-library(RTransferEntropy)
-
 # Define the sequences
 xs <- c(0,1,1,1,1,0,0,0,0)
 ys <- c(0,0,1,1,1,1,0,0,0)
 
-# Compute the Shannon Transfer Entropy in both directions
+# Compute TE in both directions
 te_x_to_y <- transfer_entropy(xs, ys, lx = 1, ly = 1, entropy = "Shannon", shuffles = 5, nboot = 10, quiet = TRUE)
 te_y_to_x <- transfer_entropy(ys, xs, lx = 1, ly = 1, entropy = "Shannon", shuffles = 5, nboot = 10, quiet = TRUE)
 
-# Compute the Effective Transfer Entropy in both directions
 ete_x_to_y <- calc_ete(xs, ys)
 ete_y_to_x <- calc_ete(ys, xs)
 
@@ -28,82 +36,71 @@ print(te_x_to_y)
 print(te_y_to_x)
 ```
 
+Bigger sequence
+
 ```{r}
-# sequence of 100
 
 # Generate the random binary sequence for X
-set.seed(123) # For reproducibility
+set.seed(123)
 X <- sample(0:1, 100, replace = TRUE)
 
 # Create Y as a shifted version of X (Y_t = X_{t-1})
-Y <- c(0, X[1:(length(X)-1)])  # Shift the sequence of X to the left and prepend 0 to the start
+Y <- c(0, X[1:(length(X)-1)]) 
 
-# Compute Shannon Transfer Entropy from X to Y
+# Compute TE
 te_x_to_y <- transfer_entropy(X, Y, lx = 1, ly = 1, shuffles = 50, nboot = 100)
-
-# Compute Shannon Transfer Entropy from Y to X
 te_y_to_x <- transfer_entropy(Y, X, lx = 1, ly = 1, shuffles = 50, nboot = 100)
 
-# Print results
 print(X)
 print(Y)
 print(te_x_to_y)
 print(te_y_to_x)
 ```
 
+#######
+One run
+#######
 
 ```{r}
-
-###########
-# One run
-###########
-
-# Load required libraries
-library(RTransferEntropy)
-library(ggplot2)
-
-# Set seed for reproducibility
 set.seed(123)
 
 # Initialize variables
-max_length <- 200   # Final sequence length
-step_size <- 10     # Number of new values added at each step
+max_length <- 200   
+step_size <- 10     
 X <- sample(0:1, 10, replace = TRUE)  # Start with 10 random binary values
 
-# Storage vectors for results
+
 sequence_lengths <- seq(10, max_length, by = step_size)
 ete_x_to_y_values <- c()
 ete_y_to_x_values <- c()
 
 # Iterative computation of ETE
 for (length in sequence_lengths) {
-  # Append new random binary values to X
+
   X <- c(X, sample(0:1, step_size, replace = TRUE))
   
-  # Create Y as a right-shifted version of X
   Y <- c(NA, X[-length(X)])  # Shift X to the right
   
-  # Remove NA values to ensure compatibility
-  X_valid <- X[-1]  # Remove first element to match Y length
-  Y_valid <- Y[-1]  # Remove first element (which was NA)
+  X_valid <- X[-1]  
+  Y_valid <- Y[-1]  
   
-  # Compute effective transfer entropy in both directions
+  # Compute TEs
   ete_x_to_y <- calc_ete(X_valid, Y_valid)
   ete_y_to_x <- calc_ete(Y_valid, X_valid)
   
-  # Store results
   ete_x_to_y_values <- c(ete_x_to_y_values, ete_x_to_y)
   ete_y_to_x_values <- c(ete_y_to_x_values, ete_y_to_x)
 }
+```
 
-# Create a data frame for plotting
+Plot the results
+```{r}
 te_results <- data.frame(
   sequence_length = sequence_lengths,
   ete_x_to_y = ete_x_to_y_values,
   ete_y_to_x = ete_y_to_x_values
 )
 
-# Plot the results
 ggplot(te_results, aes(x = sequence_length)) +
   geom_line(aes(y = ete_x_to_y, color = "X → Y"), size = 1) +
   geom_line(aes(y = ete_y_to_x, color = "Y → X"), size = 1, linetype = "dashed") +
@@ -115,14 +112,11 @@ ggplot(te_results, aes(x = sequence_length)) +
 
 ```
 
+###############
+multiple runs
+###############
+
 ```{r}
-###############
-# multiple runs
-###############
-
-library(ggplot2)
-library(data.table)
-
 # Parameters
 num_runs <- 20  
 max_length <- 200
@@ -136,11 +130,10 @@ results <- data.table(sequence_length = integer(),
                       ete_y_to_x = numeric())
 
 # Run multiple simulations
-#set.seed(42)  
 for (run in 1:num_runs) {
-  X <- sample(c(0, 1), 10, replace = TRUE)  # Start with 10 values
+  X <- sample(c(0, 1), 10, replace = TRUE)
   for (seq_len in sequence_lengths) {
-    # Append new values
+    
     X <- c(X, sample(c(0, 1), step_size, replace = TRUE))
     Y <- c(NA, X[-length(X)])  # Shift X to create Y
     
@@ -153,24 +146,25 @@ for (run in 1:num_runs) {
     ete_y_to_x <- calc_ete(Y, X, lx = 2, ly = 2, shuffles = 50)
     
     
-    # Replace NA with 0 to avoid missing values
     ete_x_to_y <- ifelse(is.na(ete_x_to_y), 0, ete_x_to_y)
     ete_y_to_x <- ifelse(is.na(ete_y_to_x), 0, ete_y_to_x)
     
-    # Store results
     results <- rbind(results, data.table(sequence_length = seq_len, run = run,
                                          ete_x_to_y = ete_x_to_y,
                                          ete_y_to_x = ete_y_to_x))
   }
 }
 
-# Compute mean and standard deviation
+# Compute mean and std
 summary_results <- results[, .(mean_ete_x_to_y = mean(ete_x_to_y),
                                sd_ete_x_to_y = sd(ete_x_to_y),
                                mean_ete_y_to_x = mean(ete_y_to_x),
                                sd_ete_y_to_x = sd(ete_y_to_x)),
                            by = sequence_length]
+```
 
+
+```{r}
 # Plot results
 ggplot(summary_results, aes(x = sequence_length)) +
   geom_point(aes(y = mean_ete_x_to_y, color = "X → Y")) +
@@ -189,26 +183,20 @@ ggplot(summary_results, aes(x = sequence_length)) +
   theme_minimal()
 ```
 
+##############
+Different ks
+##############
+
+
+
 ```{r}
-##############
-# Different ks
-##############
 
-
-library(ggplot2)
-library(data.table)
-library(RTransferEntropy)
-library(gridExtra)
-
-
-# Parameters
 num_runs <- 10  
 max_length <- 600
 step_size <- 10
 sequence_lengths <- seq(10, max_length, by = step_size)
 markov_orders <- c(1, 2, 3)  # Markov orders to test
 
-# Initialize results storage
 results <- data.table(sequence_length = integer(),
                       run = integer(),
                       lx = integer(),
@@ -216,26 +204,23 @@ results <- data.table(sequence_length = integer(),
                       ete_x_to_y = numeric(),
                       ete_y_to_x = numeric())
 
-# Run multiple simulations
+
 #set.seed(42)
 for (run in 1:num_runs) {
-  set.seed(42 + run)  # Change the seed for each run
-  X <- sample(c(0, 1), 10, replace = TRUE)  # Start with 10 values
+  set.seed(42 + run)  
+  X <- sample(c(0, 1), 10, replace = TRUE)  
   for (seq_len in sequence_lengths) {
-    # Append new values
-    X <- c(X, sample(c(0, 1), step_size, replace = TRUE))
-    Y <- c(NA, X[-length(X)])  # Shift X to create Y
     
-    # Loop over different Markov orders
+    X <- c(X, sample(c(0, 1), step_size, replace = TRUE))
+    Y <- c(NA, X[-length(X)])  
+    
     for (order in markov_orders) {
       ete_x_to_y <- calc_ete(X, Y, lx = order, ly = order, shuffles = 10)
       ete_y_to_x <- calc_ete(Y, X, lx = order, ly = order, shuffles = 10)
       
-      # Replace NA with 0 to avoid missing values
       ete_x_to_y <- ifelse(is.na(ete_x_to_y), 0, ete_x_to_y)
       ete_y_to_x <- ifelse(is.na(ete_y_to_x), 0, ete_y_to_x)
       
-      # Store results
       results <- rbind(results, data.table(sequence_length = seq_len, run = run,
                                            lx = order, ly = order,
                                            ete_x_to_y = ete_x_to_y,
@@ -244,7 +229,7 @@ for (run in 1:num_runs) {
   }
 }
 
-# Compute mean and standard deviation
+# Compute mean and std
 summary_results <- results[, .(mean_ete_x_to_y = mean(ete_x_to_y),
                                sd_ete_x_to_y = sd(ete_x_to_y),
                                mean_ete_y_to_x = mean(ete_y_to_x),
@@ -257,7 +242,6 @@ ete_lx_sensitivity_plots <- list()
 
 for (order in markov_orders) {
 
-  # decide if this is last plot
   is_last <- order == tail(markov_orders, 1)
 
   p <- ggplot(summary_results[lx == order & ly == order],
@@ -284,7 +268,7 @@ for (order in markov_orders) {
 
     labs(
       title = paste0("Markov order = ", order),
-      x = if (is_last) "Sequence length" else NULL,  # 👈 key change
+      x = if (is_last) "Sequence length" else NULL,  
       y = "TE"
     ) +
     
@@ -305,8 +289,6 @@ for (order in markov_orders) {
 ```
 
 ```{r}
-library(patchwork)
-
 fig_ete_lx_sensitivity <- (
   ete_lx_sensitivity_plots$lx_1 /
   ete_lx_sensitivity_plots$lx_2 /
@@ -318,7 +300,6 @@ fig_ete_lx_sensitivity
 ```
 
 
-
 ```{r}
 ggsave(
   filename = "ete_lx_sensitivity.pdf",
@@ -328,26 +309,18 @@ ggsave(
 )
 ```
 
-
+#######################
+ Y shifted 2 positions
+#######################
 
 ```{r}
-#######################
-# Y shifted 2 positions
-#######################
 
-library(ggplot2)
-library(data.table)
-library(RTransferEntropy)
-library(gridExtra)
-
-# Parameters
 num_runs <- 20  
 max_length <- 650
 step_size <- 10
 sequence_lengths <- seq(10, max_length, by = step_size)
-markov_orders <- c(1, 2, 3)  # Markov orders to test
+markov_orders <- c(1, 2, 3) 
 
-# Initialize results storage
 results <- data.table(sequence_length = integer(),
                       run = integer(),
                       lx = integer(),
@@ -355,12 +328,10 @@ results <- data.table(sequence_length = integer(),
                       ete_x_to_y = numeric(),
                       ete_y_to_x = numeric())
 
-# Run multiple simulations
 for (run in 1:num_runs) {
-  set.seed(42 + run)  # Unique seed per run
-  X <- sample(c(0, 1), 10, replace = TRUE)  # Start with 10 values
+  set.seed(42 + run)  
+  X <- sample(c(0, 1), 10, replace = TRUE)  
   for (seq_len in sequence_lengths) {
-    # Append new values
     
     lag <- 2
     
@@ -369,16 +340,13 @@ for (run in 1:num_runs) {
     #Y <- c(NA, NA, X[1:(length(X) - 2)])
     #Y <- c(NA, NA, X[-(length(X) - 1):-(length(X))])  # Shift X by two positions
     
-    # Loop over different Markov orders
     for (order in markov_orders) {
       ete_x_to_y <- calc_ete(X, Y, lx = order, ly = order, shuffles = 10)
       ete_y_to_x <- calc_ete(Y, X, lx = order, ly = order, shuffles = 10)
       
-      # Replace NA with 0 to avoid missing values
       ete_x_to_y <- ifelse(is.na(ete_x_to_y), 0, ete_x_to_y)
       ete_y_to_x <- ifelse(is.na(ete_y_to_x), 0, ete_y_to_x)
       
-      # Store results
       results <- rbind(results, data.table(sequence_length = seq_len, run = run,
                                            lx = order, ly = order,
                                            ete_x_to_y = ete_x_to_y,
@@ -387,7 +355,6 @@ for (run in 1:num_runs) {
   }
 }
 
-# Compute mean and standard deviation
 summary_results <- results[, .(mean_ete_x_to_y = mean(ete_x_to_y),
                                sd_ete_x_to_y = sd(ete_x_to_y),
                                mean_ete_y_to_x = mean(ete_y_to_x),
@@ -448,8 +415,6 @@ for (order in markov_orders) {
 ```
 
 ```{r}
-library(patchwork)
-
 fig_ete_lx_sensitivity_lag2 <- (
   ete_lx_sensitivity_plots_lag2$lx_1 /
   ete_lx_sensitivity_plots_lag2$lx_2 /
@@ -466,6 +431,1047 @@ ggsave(
   plot = fig_ete_lx_sensitivity_lag2,
   width = 10,
   height = 12
+)
+```
+
+*****************************************
+Toy models to test smoothing effect on TE
+*****************************************
+
+Generate an artificial P time series and Q directly coupled to P.
+
+```{r}
+set.seed(29)
+
+n_days <- 10000
+
+p_rain <- 0.3
+rain_flag <- rbinom(n_days, 1, p_rain)
+
+mean_rain <- 10
+rain_amount <- rexp(n_days, rate = 1 / mean_rain)
+
+precip <- rain_flag * rain_amount
+
+
+make_Q <- function(P, type = "shift", tau = 1, alpha = 0.7) {
+  
+  n <- length(P)
+  
+  if (type == "shift") {
+    return(c(rep(NA, tau), P[1:(n - tau)]))
+  }
+  
+  if (type == "scaled_shift") {
+    return(c(rep(NA, tau), alpha * P[1:(n - tau)]))
+  }
+  
+  if (type == "reservoir") {
+    Q <- numeric(n)
+  
+    Q[1] <- 0
+  
+    for (t in 2:n) {
+      Q[t] <- alpha * Q[t - 1] + (1 - alpha) * P[t - 1]
+    }
+  
+    return(Q)
+  }
+  
+  stop("Unknown type")
+}
+```
+
+
+```{r}
+
+compute_te <- function(x, y) {
+  idx <- complete.cases(x, y)
+  
+  res <- transfer_entropy(
+    x = x[idx],
+    y = y[idx],
+    lx = 1,
+    ly = 1,
+    type = "quantiles",
+    quantiles = c(5, 95),
+    nboot = 100,
+    shuffles = 100,
+    seed = 27
+  )
+  
+  c(
+    X_Y = res$coef["X->Y", "ete"],
+    Y_X = res$coef["Y->X", "ete"]
+  )
+}
+```
+
+```{r}
+apply_experiment <- function(Q, name) {
+  
+  if (name == "clean") return(Q)
+  
+  if (name == "noise") {
+    return(Q + rnorm(length(Q), sd = 0.5))
+  }
+  
+  if (name == "smooth3") {
+    return(as.numeric(stats::filter(Q, rep(1/3, 3), sides = 2)))
+  }
+  
+  if (name == "smooth6") {
+    return(as.numeric(stats::filter(Q, rep(1/6, 6), sides = 2)))
+  }
+  
+  stop("unknown experiment")
+}
+```
+
+
+```{r}
+run_Q_type <- function(label, type, tau = 1, alpha = 0.7) {
+
+  params <- list(type = type, tau = tau, alpha = alpha)
+
+  Q_base <- do.call(make_Q, c(list(P = precip), params))
+
+  out <- data.frame()
+
+  for (exp in experiments) {
+
+    Q <- apply_experiment(Q_base, exp)
+
+    idx <- complete.cases(precip, Q)
+
+    te <- compute_te(precip[idx], Q[idx])
+
+    out <- rbind(
+      out,
+      data.frame(
+        Q_type = label,
+        experiment = exp,
+        X_Y = te["X_Y"]
+      )
+    )
+  }
+
+  out
+}
+```
+
+
+```{r}
+te_experiments <- data.frame()
+
+te_experiments <- rbind(
+  te_experiments,
+  run_Q_type("Shift", "shift")
+)
+
+te_experiments <- rbind(
+  te_experiments,
+  run_Q_type("Scaled shift (α = 0.7)",
+             "scaled_shift",
+             alpha = 0.7)
+)
+
+te_experiments <- rbind(
+  te_experiments,
+  run_Q_type("Reservoir (α = 0.3)",
+             "reservoir",
+             alpha = 0.3)
+)
+
+te_experiments <- rbind(
+  te_experiments,
+  run_Q_type("Reservoir (α = 0.5)",
+             "reservoir",
+             alpha = 0.5)
+)
+
+te_experiments <- rbind(
+  te_experiments,
+  run_Q_type("Reservoir (α = 0.7)",
+             "reservoir",
+             alpha = 0.7)
+)
+
+te_experiments <- rbind(
+  te_experiments,
+  run_Q_type("Reservoir (α = 0.9)",
+             "reservoir",
+             alpha = 0.9)
+)
+
+```
+
+
+```{r}
+label_map <- c(
+  "Shift" = expression(Q[t] == P[t-1]),
+  "Scaled shift (α = 0.7)" = expression(Q[t] == 0.7 * P[t-1]),
+  "Reservoir (α = 0.3)" = expression(Q[t] == 0.3 * Q[t-1] + 0.7 * P[t-1]),
+  "Reservoir (α = 0.5)" = expression(Q[t] == 0.5 * Q[t-1] + 0.5 * P[t-1]),
+  "Reservoir (α = 0.7)" = expression(Q[t] == 0.7 * Q[t-1] + 0.3 * P[t-1]),
+  "Reservoir (α = 0.9)" = expression(Q[t] == 0.9 * Q[t-1] + 0.1 * P[t-1])
+)
+```
+
+```{r}
+p_level1 <- ggplot(te_experiments,
+       aes(x = experiment,
+           y = X_Y,
+           group = Q_type,
+           color = Q_type)) +
+  
+  geom_line(linewidth = 1.2) +
+  geom_point(size = 3) +
+  
+  scale_color_manual(values = scales::hue_pal()(6),
+                     labels = label_map) +
+  
+  theme_bw(base_size = 16) +
+  
+  labs(
+    x = "Experiment",
+    y = "Transfer Entropy (P → Q)",
+    color = NULL
+  ) +
+  
+  theme(
+    axis.text.x = element_text(angle = 20, hjust = 1),
+    legend.position = c(0.72, 0.55),
+    legend.background = element_rect(fill = "white", colour = "grey70"),
+    legend.key = element_blank(),
+    text = element_text(family = "serif")
+  )
+
+p_level1
+```
+
+########################################################
+Check smoothing after including different types of noise
+########################################################
+
+```{r}
+set.seed(87)
+
+n_days <- 10000
+
+p_rain <- 0.3
+rain_flag <- rbinom(n_days, 1, p_rain)
+
+mean_rain <- 10
+rain_amount <- rexp(n_days, rate = 1 / mean_rain)
+
+precip <- rain_flag * rain_amount
+```
+
+
+```{r}
+make_Q <- function(P, type = "shift", tau = 1, alpha = 0.7) {
+  
+  n <- length(P)
+  
+  if (type == "shift") {
+    return(c(rep(NA, tau), P[1:(n - tau)]))
+  }
+  
+  if (type == "scaled_shift") {
+    return(c(rep(NA, tau), alpha * P[1:(n - tau)]))
+  }
+  
+  if (type == "reservoir") {
+    Q <- numeric(n)
+    Q[1] <- P[1]
+    
+    for (t in 2:n) {
+      Q[t] <- alpha * Q[t - 1] + (1 - alpha) * P[t-1]
+    }
+    
+    return(Q)
+  }
+  
+  stop("Unknown type")
+}
+
+Q_base <- make_Q(precip, type = "reservoir", alpha = 0.7)
+```
+
+
+```{r}
+add_noise <- function(Q, type = "gaussian", level = 0.5) {
+  
+  n <- length(Q)
+  
+  if (type == "gaussian") {
+    return(Q + rnorm(n, sd = level))
+  }
+  
+  if (type == "laplace") {
+    return(Q + level * sign(runif(n, -1, 1)) * rexp(n))
+  }
+  
+  if (type == "multiplicative") {
+    return(Q * (1 + rnorm(n, sd = level)))
+  }
+  
+  if (type == "impulse") {
+    spikes <- rbinom(n, 1, prob = 0.05)
+    return(Q + spikes * rnorm(n, mean = 0, sd = 5 * level))
+  }
+  
+  stop("unknown noise type")
+}
+```
+
+```{r}
+smooth_3 <- function(x) stats::filter(x, rep(1/3, 3), sides = 2)
+smooth_6 <- function(x) stats::filter(x, rep(1/6, 6), sides = 2)
+```
+
+```{r}
+
+compute_te <- function(x, y) {
+  idx <- complete.cases(x, y)
+  
+  res <- transfer_entropy(
+    x = x[idx],
+    y = y[idx],
+    lx = 1,
+    ly = 1,
+    type = "quantiles",
+    quantiles = c(5, 95),
+    nboot = 100,
+    shuffles = 100,
+    seed = 27
+  )
+  
+  c(
+    X_Y = res$coef["X->Y", "ete"]
+  )
+}
+
+compute_safe_te <- function(x, y) {
+  compute_te(x, y)["X_Y"]
+}
+```
+
+```{r}
+Q_gauss <- add_noise(Q_base, "gaussian", level = 0.5)
+Q_lap   <- add_noise(Q_base, "laplace", level = 0.5)
+Q_mult  <- add_noise(Q_base, "multiplicative", level = 0.3)
+Q_imp   <- add_noise(Q_base, "impulse", level = 0.5)
+
+Q_gauss_s3 <- as.numeric(smooth_3(Q_gauss))
+Q_gauss_s6 <- as.numeric(smooth_6(Q_gauss))
+```
+
+
+```{r}
+cases <- list(
+  clean = Q_base,
+  
+  gaussian = Q_gauss,
+  gaussian_s3 = Q_gauss_s3,
+  gaussian_s6 = Q_gauss_s6,
+  
+  laplace = Q_lap,
+  laplace_s3 = as.numeric(smooth_3(Q_lap)),
+  laplace_s6 = as.numeric(smooth_6(Q_lap)),
+  
+  multiplicative = Q_mult,
+  multiplicative_s3 = as.numeric(smooth_3(Q_mult)),
+  multiplicative_s6 = as.numeric(smooth_6(Q_mult)),
+  
+  impulse = Q_imp,
+  impulse_s3 = as.numeric(smooth_3(Q_imp)),
+  impulse_s6 = as.numeric(smooth_6(Q_imp))
+)
+
+te_noise <- data.frame()
+
+for (nm in names(cases)) {
+  
+  Q <- cases[[nm]]
+  
+  te_noise <- rbind(
+    te_noise,
+    data.frame(
+      case = nm,
+      X_Y = compute_safe_te(precip, Q)
+    )
+  )
+}
+
+
+```
+
+
+```{r}
+
+te_noise$group_id <- sub("_(s3|s6)$", "", te_noise$case)
+
+te_noise$smoothing <- factor(
+  ifelse(grepl("_s3", te_noise$case), "3-day smoothing",
+  ifelse(grepl("_s6", te_noise$case), "6-day smoothing",
+         "No smoothing")),
+  levels = c("No smoothing",
+             "3-day smoothing",
+             "6-day smoothing")
+)
+
+te_noise_plot <- subset(te_noise, group_id != "clean")
+
+p_noise <- ggplot(te_noise_plot,
+       aes(x = smoothing,
+           y = X_Y,
+           color = group_id,
+           group = group_id)) +
+
+  geom_line(linewidth = 1.2) +
+  geom_point(size = 3) +
+
+  scale_color_discrete(
+    breaks = c(
+      "gaussian",
+      "laplace",
+      "multiplicative",
+      "impulse"
+    ),
+    labels = c(
+      expression((
+                      Q[t] + epsilon ~ "," ~ epsilon %~% N(0,sigma^2))),
+      expression((
+                      Q[t] + epsilon ~ "," ~ epsilon %~% Laplace(0,b))),
+      expression((
+                      Q[t](1+epsilon) ~ "," ~ epsilon %~% N(0,sigma^2))),
+      expression((
+                      Q[t] + delta[t]))
+    )
+  ) +
+
+  theme_bw(base_size = 16) +
+
+  labs(
+    x = NULL,
+    y = "Transfer Entropy (P \u2192 Q)",
+    color = NULL
+  ) +
+
+  theme(
+    text = element_text(family = "serif"),
+    legend.position = c(0.7, 0.85),
+    legend.background = element_rect(fill = "white", colour = "grey70"),
+    legend.key = element_blank(),
+    # make the legend more compact
+    legend.spacing.y = unit(0.05, "cm"),
+    legend.key.height = unit(0.35, "cm"),
+    legend.key.width = unit(0.45, "cm"),
+    legend.margin = margin(2, 2, 2, 2),
+    legend.box.margin = margin(0, 0, 0, 0)
+  )
+
+p_noise
+```
+
+The smoothing is never able to recover some information after the error is introduced
+
+*************************************
+Introduce high-frequency fluctuations
+*************************************
+```{r}
+set.seed(31)
+
+n_days <- 10000
+
+p_rain <- 0.3
+rain_flag <- rbinom(n_days, 1, p_rain)
+
+mean_rain <- 10
+rain_amount <- rexp(n_days, rate = 1 / mean_rain)
+
+precip <- rain_flag * rain_amount
+```
+
+```{r}
+Q_shift <- c(NA, precip[-length(precip)])
+```
+
+```{r}
+make_Q <- function(P, alpha = 0.7) {
+
+  n <- length(P)
+  Q <- numeric(n)
+
+  Q[1] <- P[1]
+
+  for (t in 2:n) {
+    Q[t] <- alpha * Q[t - 1] + (1 - alpha) * P[t - 1]
+  }
+
+  Q
+}
+```
+
+```{r}
+smooth_3 <- function(x) as.numeric(stats::filter(x, rep(1/3, 3), sides = 2))
+smooth_6 <- function(x) as.numeric(stats::filter(x, rep(1/6, 6), sides = 2))
+
+wiggle <- function(Q) {
+  Q_low <- smooth_3(Q)
+  Q_high <- Q - Q_low
+  Q_high[is.na(Q_high)] <- 0
+  Q_low + 1.5 * Q_high
+}
+```
+
+```{r}
+alphas <- c(0.3, 0.7, 0.9)
+
+Q_res <- lapply(alphas, function(a) make_Q(precip, alpha = a))
+names(Q_res) <- paste0("alpha_", alphas)
+```
+
+
+```{r}
+
+compute_safe_te <- function(x, y) {
+
+  idx <- complete.cases(x, y)
+
+  res <- transfer_entropy(
+    x = x[idx],
+    y = y[idx],
+    lx = 1,
+    ly = 1,
+    type = "quantiles",
+    quantiles = c(5, 95),
+    nboot = 100,
+    shuffles = 100,
+    seed = 27
+  )
+
+  res$coef["X->Y", "ete"]
+}
+```
+
+
+```{r}
+
+# safety copy
+te_toy_hf_variability_backup <- if (exists("te_toy_hf_variability")) te_toy_hf_variability else NULL
+
+make_cases <- function(base) {
+  list(
+    "Clean" = base,
+    "High freq. variability" = wiggle(base),
+    "3-day smoothing" = smooth_3(base),
+    "6-day smoothing" = smooth_6(base)
+  )
+}
+
+make_row <- function(system, alpha, case_name, x, y) {
+  data.frame(
+    system = system,
+    alpha = alpha,
+    case = case_name,
+    X_Y = compute_safe_te(x, y)
+  )
+}
+
+rows <- list()
+i <- 1
+
+base <- Q_shift
+cases <- make_cases(base)
+
+for (nm in names(cases)) {
+  rows[[i]] <- make_row("Shift", NA, nm, precip, cases[[nm]])
+  i <- i + 1
+}
+
+for (a in alphas) {
+
+  base <- Q_res[[paste0("alpha_", a)]]
+  cases <- make_cases(base)
+
+  for (nm in names(cases)) {
+    rows[[i]] <- make_row("Reservoir", a, nm, precip, cases[[nm]])
+    i <- i + 1
+  }
+}
+
+te_toy_hf_variability <- as.data.frame(do.call(rbind, rows))
+
+stopifnot(!any(is.na(te_toy_hf_variability$case)))
+
+table(te_toy_hf_variability$case)
+```
+
+
+```{r}
+te_toy_hf_variability$case <- factor(
+  te_toy_hf_variability$case,
+  levels = c(
+    "Clean",
+    "High freq. variability",
+    "3-day smoothing",
+    "6-day smoothing"
+  )
+)
+```
+
+```{r}
+subset(te_toy_hf_variability, case == "Clean")
+```
+```{r}
+te_toy_hf_variability[te_toy_hf_variability$case == "Clean",
+                      c("system", "alpha", "X_Y")]
+```
+
+
+```{r}
+
+plot_df <- subset(te_toy_hf_variability, system == "Reservoir")
+
+plot_df$curve_id <- as.character(plot_df$alpha)
+
+plot_df$case <- factor(
+  plot_df$case,
+  levels = c(
+    "Clean",
+    "High freq. variability",
+    "3-day smoothing",
+    "6-day smoothing"
+  )
+)
+
+alpha_labels <- c(
+  "0.3" = expression(Q[t] == 0.3 * Q[t-1] + 0.7 * P[t-1]),
+  "0.7" = expression(Q[t] == 0.7 * Q[t-1] + 0.3 * P[t-1]),
+  "0.9" = expression(Q[t] == 0.9 * Q[t-1] + 0.1 * P[t-1])
+)
+```
+
+
+```{r}
+p_te_toy_hf_var <- ggplot(plot_df,
+       aes(
+         x = case,
+         y = X_Y,
+         group = curve_id,
+         color = curve_id
+       )) +
+
+  geom_line(linewidth = 1.2) +
+  geom_point(size = 3) +
+
+  scale_color_manual(
+    values = c(
+      "0.3" = "#1b9e77",
+      "0.7" = "#d95f02",
+      "0.9" = "#7570b3"
+    ),
+    labels = alpha_labels
+  ) +
+
+  theme_bw(base_size = 16) +
+
+  labs(
+    x = NULL,
+    y = "Transfer Entropy (P → Q)",
+    color = NULL
+  ) +
+
+  theme(
+    text = element_text(family = "serif"),
+    axis.text.x = element_text(angle = 15, hjust = 1),
+  
+    legend.position = c(0.75, 0.75),
+    legend.background = element_rect(fill = "white", colour = "grey70"),
+    legend.key = element_blank()
+  )
+
+p_te_toy_hf_var
+```
+
+```{r}
+ggsave(
+  filename = "te_toy_hf_variability.pdf",
+  plot = p_te_toy_hf_var,
+  width = 8,
+  height = 5,
+  device = cairo_pdf
+)
+```
+
+
+#############################################################
+Finally, check how variance of TS and TE relate to each other
+#############################################################
+
+Generate synthetic P
+
+```{r}
+set.seed(27)
+
+n_days <- 10000
+
+p_rain <- 0.3
+
+rain_flag <- rbinom(n_days, 1, p_rain)
+
+rain_amount <- rexp(
+  n_days,
+  rate = 1 / 10
+)
+
+precip <- rain_flag * rain_amount
+```
+
+Smoothing function
+
+```{r}
+smooth_P <- function(P, window){
+
+  if(window == 1)
+    return(P)
+
+  as.numeric(
+    stats::filter(
+      P,
+      rep(1/window, window),
+      sides = 2
+    )
+  )
+
+}
+```
+
+Build different Qs
+
+```{r}
+make_Q <- function(P,
+                   type = "shift",
+                   tau = 1,
+                   alpha = 0.7){
+
+  n <- length(P)
+
+  if(type == "shift"){
+
+    return(
+      c(rep(NA, tau),
+        P[1:(n-tau)])
+    )
+
+  }
+
+  if(type == "scaled_shift"){
+
+    return(
+      c(rep(NA, tau),
+        alpha * P[1:(n-tau)])
+    )
+
+  }
+  
+  
+  if(type == "reservoir"){
+
+      Q <- rep(NA, n)
+  
+      valid <- which(!is.na(P))
+  
+      Q[valid[1]] <- 0
+  
+      for(t in (valid[1]+1):n){
+  
+        if(!is.na(P[t-1])){
+  
+          Q[t] <- alpha * Q[t-1] +
+                  (1-alpha) * P[t-1]
+  
+        }
+  
+      }
+  
+      return(Q)
+  
+  }
+
+
+  stop("Unknown type")
+
+}
+```
+
+Compute TE function
+
+```{r}
+compute_te <- function(x,y){
+
+  idx <- complete.cases(x,y)
+
+  res <- transfer_entropy(
+    x = x[idx],
+    y = y[idx],
+    lx = 1,
+    ly = 1,
+    type = "quantiles",
+    quantiles = c(5,95),
+    nboot = 100,
+    shuffles = 100,
+    seed = 27
+  )
+
+  c(
+    X_Y = res$coef["X->Y","ete"],
+    Y_X = res$coef["Y->X","ete"]
+  )
+
+}
+```
+
+Define time windows for smoothing
+
+```{r}
+windows <- c(
+  1,
+  3,
+  5,
+  10,
+  20
+)
+```
+
+Define synthetic models
+
+```{r}
+Q_models <- tribble(
+  ~label, ~type, ~tau, ~alpha,
+
+  "Shift",
+  "shift",
+  1,
+  NA,
+
+  "Scaled shift (α = 0.7)",
+  "scaled_shift",
+  1,
+  0.7,
+
+  "Reservoir (α = 0.3)",
+  "reservoir",
+  NA,
+  0.3,
+
+  "Reservoir (α = 0.5)",
+  "reservoir",
+  NA,
+  0.5,
+
+  "Reservoir (α = 0.7)",
+  "reservoir",
+  NA,
+  0.7,
+
+  "Reservoir (α = 0.9)",
+  "reservoir",
+  NA,
+  0.9
+)
+```
+
+Test the experiments
+
+```{r}
+te_smoothing_experiment <- tibble()
+
+for (w in windows) {
+
+
+  P <- smooth_P(precip, w)
+
+  for (i in 1:nrow(Q_models)) {
+
+
+    if (Q_models$type[i] == "reservoir") {
+
+      Q <- make_Q(
+        P = P,
+        type = "reservoir",
+        alpha = Q_models$alpha[i]
+      )
+
+    } else {
+
+      Q <- make_Q(
+        P = P,
+        type = Q_models$type[i],
+        tau = Q_models$tau[i],
+        alpha = ifelse(
+          is.na(Q_models$alpha[i]),
+          0.7,
+          Q_models$alpha[i]
+        )
+      )
+
+    }
+
+
+    idx <- complete.cases(P, Q)
+
+    P_valid <- P[idx]
+    Q_valid <- Q[idx]
+
+
+    var_P <- var(P_valid)
+
+    cv_P <- sd(P_valid) / mean(P_valid)
+
+    lag1_P <- cor(
+      P_valid[-length(P_valid)],
+      P_valid[-1]
+    )
+    
+    
+    cat(
+      "\nWindow =", w,
+      "| Model =", Q_models$label[i],
+      "| n =", length(P_valid), "\n"
+    )
+    
+    cat(
+      "NA P =", sum(is.na(P_valid)),
+      "| NA Q =", sum(is.na(Q_valid)),
+      "\n"
+    )
+
+    
+    #te <- compute_te(P_valid, Q_valid)
+    
+    te <- tryCatch(
+      compute_te(P_valid, Q_valid),
+      error = function(e) {
+        cat("TE failed:", e$message, "\n")
+        return(c(X_Y = NA))
+      }
+    )
+
+    
+    te_smoothing_experiment <- bind_rows(
+      te_smoothing_experiment,
+      tibble(
+        window = w,
+        Q_type = Q_models$label[i],
+    
+        var_P = var_P,
+        cv_P = cv_P,
+        lag1_P = lag1_P,
+    
+        TE = te["X_Y"]
+      )
+    )
+
+  }
+
+}
+```
+
+```{r}
+glimpse(te_smoothing_experiment)
+head(te_smoothing_experiment)
+```
+
+Check how variance relates to TE
+
+```{r}
+label_map_smoothing <- c(
+  
+  "Shift" = expression(
+    Q[t] == P[t-1]
+  ),
+  
+  "Scaled shift (α = 0.7)" = expression(
+    Q[t] == 0.7 * P[t-1]
+  ),
+  
+  "Reservoir (α = 0.3)" = expression(
+    Q[t] == 0.3 * Q[t-1] + 0.7 * P[t-1]
+  ),
+  
+  "Reservoir (α = 0.5)" = expression(
+    Q[t] == 0.5 * Q[t-1] + 0.5 * P[t-1]
+  ),
+  
+  "Reservoir (α = 0.7)" = expression(
+    Q[t] == 0.7 * Q[t-1] + 0.3 * P[t-1]
+  ),
+  
+  "Reservoir (α = 0.9)" = expression(
+    Q[t] == 0.9 * Q[t-1] + 0.1 * P[t-1]
+  )
+)
+```
+
+```{r}
+p_te_var <- ggplot(
+  te_smoothing_experiment,
+  aes(
+    x = var_P,
+    y = TE,
+    color = Q_type,
+    group = Q_type
+  )
+) +
+
+  geom_line(linewidth = 1.1) +
+  geom_point(size = 3) +
+
+  scale_x_reverse() +
+
+  scale_color_manual(
+    values = scales::hue_pal()(6),
+    labels = label_map_smoothing
+  ) +
+
+  theme_bw(base_size = 18) +
+
+  labs(
+    x = expression(Variance~of~smoothed~P),
+    y = expression(TE~(P%->%Q)),
+    color = NULL
+  ) +
+
+  theme(
+    text = element_text(family = "serif"),
+  
+    legend.position = "inside",
+    legend.position.inside = c(0.3, 0.55),
+  
+    legend.background = element_rect(
+      fill = "white",
+      colour = "grey70"
+    ),
+    legend.key = element_blank(),
+  
+    axis.text = element_text(size = 18),
+    axis.title = element_text(size = 18),
+    legend.text = element_text(size = 20)
+)
+p_te_var
+```
+
+```{r}
+ggsave(
+  filename = "TE_vs_variance_smoothed_P.pdf",
+  plot = p_te_var,
+  width = 10,
+  height = 7,
+  units = "in"
 )
 ```
 

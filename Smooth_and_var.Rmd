@@ -1,0 +1,2602 @@
+---
+title: "TE and variance analysis"
+output: html_notebook
+---
+
+Load necessary libraries
+
+```{r}
+library(RTransferEntropy)
+library(zoo)
+library(stringr)
+library(tidyverse)
+library(purrr)
+library(tidyr)
+library(patchwork)
+library(dplyr)
+library(ggplot2)
+```
+
+
+Read the CAMELS-GB time series
+```{r}
+data_dir <- "C:/.../8344e4f3-d2ea-44f5-8afa-86d2987543a9/data"
+timeseries_folder <- file.path(data_dir, "timeseries")
+
+load_catchment_timeseries <- function(file_path) {
+  read_csv(file_path, show_col_types = FALSE) %>%
+    mutate(gauge_id = as.numeric(str_extract(basename(file_path), "(?<=timeseries_)\\d+(?=_)")))
+}
+
+all_timeseries <- list.files(timeseries_folder, pattern = "\\.csv$", full.names = TRUE) %>%
+  map_dfr(load_catchment_timeseries) %>%
+  dplyr::filter(!gauge_id %in% c(18011, 26006))
+
+glimpse(all_timeseries)
+
+```
+
+Filter time period: 1988-01-01 to 2008-12-31
+```{r}
+
+all_timeseries_sub <- all_timeseries %>%
+  dplyr::filter(date >= as.Date("1988-01-01") & date <= as.Date("2008-12-31"))
+
+range(all_timeseries_sub$date, na.rm = TRUE)
+
+all_timeseries_sub %>%
+  group_by(gauge_id) %>%
+  summarise(
+    start_date = min(date, na.rm = TRUE),
+    end_date   = max(date, na.rm = TRUE),
+    n_days     = n()
+  )
+
+```
+
+Load topographic data
+
+```{r}
+
+data_dir <- "C:/.../8344e4f3-d2ea-44f5-8afa-86d2987543a9/data"
+
+topo_data <- read_csv(file.path(data_dir, "CAMELS_GB_topographic_attributes.csv"),
+                      show_col_types = FALSE) %>%
+  dplyr::filter(!gauge_id %in% c(18011, 26006)) 
+
+glimpse(topo_data)
+
+```
+
+Read the simQ from the RRMT models
+
+```{r}
+# Path to the file
+file_1001 <- "C:/.../3ejdmw5t6rjgy28ghgumidwt5f/Qsim_best_RRMT/1001.txt"
+
+# Read the CSV
+sim_1001 <- read_csv(file_1001, show_col_types = FALSE)
+
+# Add a column for the catchment ID
+sim_1001 <- sim_1001 %>%
+  mutate(gauge_id = 1001)
+
+# Inspect
+glimpse(sim_1001)
+head(sim_1001)
+
+```
+
+Filter the common catchments
+
+```{r}
+# Vector of gauge_ids to keep
+valid_gauges <- topo_data$gauge_id  
+
+# List all files in simulation folder
+sim_files <- list.files(sim_dir, pattern = "\\.txt$", full.names = TRUE)
+
+# Filter only files corresponding to valid gauges
+sim_files <- sim_files %>%
+  keep(~ as.numeric(str_remove(basename(.x), "\\.txt$")) %in% valid_gauges)
+
+# Check how many files we kept
+length(sim_files)
+
+```
+
+Load the 622 files
+```{r}
+
+# Helper function to load one catchment
+load_sim_catchment <- function(file_path) {
+  gauge_id <- as.numeric(str_remove(basename(file_path), "\\.txt$"))
+  
+  read_csv(file_path, show_col_types = FALSE) %>%
+    mutate(gauge_id = gauge_id)
+}
+
+# Load all filtered files
+all_sim <- map_dfr(sim_files, load_sim_catchment)
+
+# Create proper Date column
+all_sim <- all_sim %>%
+  mutate(date = make_date(YYYY, MM, DD)) %>%
+  select(date, gauge_id, everything(), -YYYY, -MM, -DD)
+
+# Pivot to long format
+all_sim_long <- all_sim %>%
+  pivot_longer(
+    cols = starts_with("SimQ"),
+    names_to = "model",
+    values_to = "simulated_discharge"
+  )
+
+# Quick check
+glimpse(all_sim_long)
+head(all_sim_long)
+
+```
+```{r}
+all_sim_pdm <- all_sim_long %>%
+  filter(model == "SimQ_PDM_CRES")
+
+glimpse(all_sim_pdm)
+```
+```{r}
+all_sim_pdm <- all_sim_pdm %>%
+  select(-model)
+
+glimpse(all_sim_pdm)
+```
+Append P timeseries
+```{r}
+names(all_timeseries_sub)
+```
+
+```{r}
+forcing_obs <- all_timeseries_sub %>%
+  select(
+    date,
+    gauge_id,
+    precipitation,
+    discharge_spec
+  ) %>%
+  rename(
+    Q_obs = discharge_spec
+  )
+```
+
+
+```{r}
+pdm_te_data <- all_sim_pdm %>%
+  left_join(
+    forcing_obs,
+    by = c("date", "gauge_id")
+  ) %>%
+  rename(
+    SimQ_PDM_CRES = simulated_discharge
+  )
+```
+
+```{r}
+glimpse(pdm_te_data)
+```
+Create a smooth version of sim_Q_PDM_CRES
+
+```{r}
+# Daily time series, so choose smoothing window
+window <- 3
+
+pdm_te_data <- pdm_te_data %>%
+  group_by(gauge_id) %>%
+  arrange(date) %>%
+  mutate(
+    SimQ_PDM_CRES_smooth = rollmean(
+      SimQ_PDM_CRES,
+      k = window,
+      fill = NA,
+      align = "center"
+    )
+  ) %>%
+  ungroup()
+```
+
+```{r}
+
+pdm_te_data <- pdm_te_data %>%
+  group_by(gauge_id) %>%
+  arrange(date) %>%
+  mutate(
+    SimQ_PDM_CRES_smooth_6 = rollmean(
+      SimQ_PDM_CRES,
+      k = 6,
+      fill = NA,
+      align = "center"
+    )
+  ) %>%
+  ungroup()
+```
+
+
+```{r}
+glimpse(pdm_te_data)
+```
+
+```{r}
+pdm_te_data %>%
+  filter(gauge_id == 10002) %>%
+  select(date, SimQ_PDM_CRES, SimQ_PDM_CRES_smooth, SimQ_PDM_CRES_smooth_6) %>%
+  head(10)
+```
+Save the smoothed data set
+```{r}
+saveRDS(pdm_te_data, "pdm_te_data_smoothed.rds")
+```
+
+Compute TE in the original simQ and smoothed TS of PDM_CRES
+
+```{r}
+
+handlers("progress")
+
+safe_calc_ete <- purrr::safely(function(x, y, lx, ly, entropy, type, quantiles, shuffles) {
+  
+  if(length(x) < 10 | length(y) < 10)
+    return(NA_real_)
+  
+  te_res <- transfer_entropy(
+    x, y,
+    lx = lx,
+    ly = ly,
+    entropy = entropy,
+    type = type,
+    quantiles = quantiles,
+    nboot = shuffles,
+    quiet = TRUE
+  )
+  
+  te_res$coef["X->Y", "ete"]
+})
+```
+
+
+```{r}
+compute_ete_pdm <- function(df, discharge_col, p, quantiles) {
+  
+  gauge_id <- unique(df$gauge_id)[1]
+  
+  df_clean <- df %>%
+    select(
+      gauge_id,
+      precipitation,
+      all_of(discharge_col)
+    ) %>%
+    na.omit()
+  
+  p()
+  
+  if (nrow(df_clean) < 50) {
+    return(tibble(
+      gauge_id = gauge_id,
+      ETE = NA_real_
+    ))
+  }
+
+  result <- safe_calc_ete(
+    x = df_clean$precipitation,
+    y = df_clean[[discharge_col]],
+    lx = 1,
+    ly = 1,
+    entropy = "Shannon",
+    type = "quantiles",
+    quantiles = quantiles,
+    shuffles = 100
+  )
+
+  tibble(
+    gauge_id = gauge_id,
+    ETE = result$result %||% NA_real_
+  )
+}
+```
+
+
+```{r}
+quantile_schemes <- list(
+  original = c(31.6, 46, 55, 66.67, 76, 88, 95),
+  terciles = c(33.33, 66.67)
+)
+```
+
+
+```{r}
+run_ete_analysis <- function(discharge_col, scheme_name, quantiles) {
+  
+  with_progress({
+    
+    p <- progressor(along = unique(pdm_te_data$gauge_id))
+    
+    pdm_te_data %>%
+      group_by(gauge_id) %>%
+      group_split() %>%
+      map_dfr(~compute_ete_pdm(
+        .x,
+        discharge_col = discharge_col,
+        p = p,
+        quantiles = quantiles
+      ))
+    
+  }) %>%
+    mutate(
+      simulation = discharge_col,
+      quantile_scheme = scheme_name
+    )
+}
+```
+
+```{r}
+run_ete_analysis <- function(df, discharge_col, scheme_name, quantiles) {
+  
+  with_progress({
+    
+    p <- progressor(along = unique(df$gauge_id))
+    
+    df %>%
+      group_by(gauge_id) %>%
+      group_split() %>%
+      map_dfr(~compute_ete_pdm(
+        .x,
+        discharge_col = discharge_col,
+        p = p,
+        quantiles = quantiles
+      ))
+    
+  }) %>%
+    mutate(
+      simulation = discharge_col,
+      quantile_scheme = scheme_name
+    )
+}
+```
+
+
+One catchment as test
+
+```{r}
+test_result <- compute_ete_pdm(
+  df = pdm_te_data %>% 
+    filter(gauge_id == 10002),
+  discharge_col = "SimQ_PDM_CRES",
+  p = function() {},
+  quantiles = quantile_schemes$original
+)
+
+test_result
+```
+
+
+```{r}
+results_pdm_original <- run_ete_analysis(
+  "SimQ_PDM_CRES",
+  "original",
+  quantile_schemes$original
+)
+
+saveRDS(
+  results_pdm_original,
+  "TE_PDM_original_original.rds"
+)
+```
+
+```{r}
+glimpse(results_pdm_original)
+```
+
+
+```{r}
+results_pdm_original_terciles <- run_ete_analysis(
+  "SimQ_PDM_CRES",
+  "terciles",
+  quantile_schemes$terciles
+)
+
+saveRDS(
+  results_pdm_original_terciles,
+  "TE_PDM_original_terciles.rds"
+)
+```
+```{r}
+glimpse(results_pdm_original_terciles)
+```
+
+```{r}
+results_pdm_smooth <- run_ete_analysis(
+  "SimQ_PDM_CRES_smooth",
+  "original",
+  quantile_schemes$original
+)
+
+saveRDS(
+  results_pdm_smooth,
+  "TE_PDM_smooth_original.rds"
+)
+```
+```{r}
+glimpse(results_pdm_smooth)
+```
+
+```{r}
+results_pdm_smooth_terciles <- run_ete_analysis(
+  "SimQ_PDM_CRES_smooth",
+  "terciles",
+  quantile_schemes$terciles
+)
+
+saveRDS(
+  results_pdm_smooth_terciles,
+  "TE_PDM_smooth_terciles.rds"
+)
+```
+
+```{r}
+glimpse(results_pdm_smooth_terciles)
+```
+
+And the 6 day smoothed TS
+
+```{r}
+results_pdm_smooth_6_terciles <- run_ete_analysis(
+  "SimQ_PDM_CRES_smooth_6",
+  "terciles",
+  quantile_schemes$terciles
+)
+```
+
+
+```{r}
+results_pdm_smoothing_te <- bind_rows(
+  results_pdm_original,
+  results_pdm_original_terciles,
+  results_pdm_smooth,
+  results_pdm_smooth_terciles,
+  results_pdm_smooth_6_terciles
+)
+
+saveRDS(
+  results_pdm_smoothing_te,
+  "results_pdm_smoothing_te.rds"
+)
+```
+
+
+```{r}
+glimpse(results_pdm_smoothing_te)
+
+results_pdm_smoothing_te %>%
+  group_by(simulation, quantile_scheme) %>%
+  summarise(
+    n = n(),
+    missing = sum(is.na(ETE)),
+    mean_ETE = mean(ETE, na.rm = TRUE),
+    median_ETE = median(ETE, na.rm = TRUE),
+    .groups = "drop"
+  )
+```
+Read the rest of CAMELS-GB if necessary
+
+```{r}
+
+topo_data <- read_csv(
+  file.path(data_dir, "CAMELS_GB_topographic_attributes.csv"), 
+  show_col_types = FALSE
+)
+
+land_data <- read_csv(
+  file.path(data_dir, "CAMELS_GB_landcover_attributes.csv"),
+  show_col_types = FALSE
+)
+
+hydro_data <- read_csv(
+  file.path(data_dir, "CAMELS_GB_hydrologic_attributes.csv"),
+  show_col_types = FALSE
+)
+
+clim_data <- read_csv(
+  file.path(data_dir, "CAMELS_GB_climatic_attributes.csv"),
+  show_col_types = FALSE
+)
+
+```
+
+```{r}
+glimpse(hydro_data)
+```
+Include RR, BFI and slope of FDC
+
+```{r}
+results_pdm_smoothing_te <- results_pdm_smoothing_te %>%
+  left_join(
+    hydro_data %>%
+      select(
+        gauge_id,
+        runoff_ratio,
+        baseflow_index,
+        slope_fdc
+      ),
+    by = "gauge_id"
+  )
+```
+
+```{r}
+glimpse(results_pdm_smoothing_te)
+```
+```{r}
+results_pdm_smoothing_te %>%
+  summarise(
+    missing_RR = sum(is.na(runoff_ratio)),
+    missing_BFI = sum(is.na(baseflow_index)),
+    missing_FDC = sum(is.na(slope_fdc))
+  )
+```
+
+```{r}
+pdm_original_plot %>%
+  filter(is.na(ETE))
+```
+
+Check if TE values increase and if the correlations with hydrological signatures prevail after smoothing
+
+```{r}
+
+bfi_compare <- results_pdm_smoothing_te %>%
+  filter(
+    quantile_scheme == "terciles",
+    simulation %in% c(
+      "SimQ_PDM_CRES",
+      "SimQ_PDM_CRES_smooth",
+      "SimQ_PDM_CRES_smooth_6"
+    )
+  ) %>%
+  mutate(
+    panel = case_when(
+      simulation == "SimQ_PDM_CRES" ~ 
+        "Original PDM-CRES",
+      
+      simulation == "SimQ_PDM_CRES_smooth" ~ 
+        "3-day smoothing",
+      
+      simulation == "SimQ_PDM_CRES_smooth_6" ~ 
+        "6-day smoothing"
+    )
+  )
+
+bfi_compare <- bfi_compare %>%
+  mutate(
+    panel = factor(
+      panel,
+      levels = c(
+        "Original PDM-CRES",
+        "3-day smoothing",
+        "6-day smoothing"
+      )
+    )
+  )
+```
+
+```{r}
+cor_bfi <- bfi_compare %>%
+  group_by(panel) %>%
+  summarise(
+    rho = cor(
+      baseflow_index,
+      ETE,
+      method = "spearman",
+      use = "complete.obs"
+    ),
+    .groups = "drop"
+  ) %>%
+  mutate(
+    label = paste0("\u03C1 = ", round(rho, 2))
+  )
+```
+
+```{r}
+p_bfi_smoothing <- ggplot(
+  bfi_compare,
+  aes(x = baseflow_index, y = ETE)
+) +
+  
+  geom_point(
+    size = 2,
+    color = "lightblue"
+  ) +
+  
+  facet_wrap(
+    ~panel,
+    nrow = 1
+  ) +
+  
+  geom_text(
+    data = cor_bfi,
+    aes(
+      x = Inf,
+      y = Inf,
+      label = label
+    ),
+    inherit.aes = FALSE,
+    hjust = 1.1,
+    vjust = 1.5,
+    size = 5
+  ) +
+  
+  labs(
+    x = "Baseflow index",
+    y = "Effective transfer entropy"
+  ) +
+  
+  theme_bw(base_size = 13) +
+  
+  theme(
+    aspect.ratio = 1,
+    strip.background = element_blank(),
+    strip.text = element_text(face = "bold"),
+    axis.title = element_text(size = 14),
+    axis.text = element_text(size = 12),
+    panel.grid.minor = element_blank()
+  )
+
+p_bfi_smoothing
+```
+
+Now check TOPMODEL
+
+Check the files with the simulated output Q per catchment
+```{r}
+simq_dir <- "C:/.../3ma509dlakcf720aw8x82aq4tm/Timeseries_SimQ_Best"
+
+# List all files
+simq_files <- list.files(simq_dir, pattern = "_Best_Qsim\\.txt$", full.names = TRUE)
+
+# Extract gauge IDs from filenames
+simq_ids <- simq_files %>%
+  basename() %>%
+  str_extract("^[0-9]+") %>%
+  as.numeric()
+
+# Which observed IDs are available in simulations? 
+obs_ids <- unique(all_timeseries_sub$gauge_id)
+shared_ids_simq <- intersect(obs_ids, simq_ids)
+
+length(shared_ids_simq)   
+head(shared_ids_simq)     
+
+```
+
+Filter dataset down to only shared catchments
+```{r}
+# Filter observed time series to only shared IDs
+all_timeseries_obs <- all_timeseries_sub %>%
+  filter(gauge_id %in% shared_ids_simq)
+
+# Quick check
+all_timeseries_obs %>%
+  group_by(gauge_id) %>%
+  summarise(
+    start_date = min(date, na.rm = TRUE),
+    end_date   = max(date, na.rm = TRUE),
+    n_days     = n()
+  ) %>%
+  arrange(gauge_id) %>%
+  head()
+
+```
+
+```{r}
+# Quick glimpse of the filtered observed time series
+glimpse(all_timeseries_obs)
+
+# Look at the first few rows
+head(all_timeseries_obs)
+
+```
+
+Read file with best simulated Q
+```{r}
+
+# Path to the first catchment file
+first_file <- "C:/.../3ma509dlakcf720aw8x82aq4tm/Timeseries_SimQ_Best/1001_Best_Qsim.txt"
+# Read the file, skipping the metadata
+simq_first <- read_csv(first_file, skip = 3)
+
+# Quick look
+glimpse(simq_first)
+head(simq_first)
+
+```
+Merge with Precipitation and keep only TOPMODEL
+
+```{r}
+# Define simQ directory
+simq_dir <-  "C:/.../3ma509dlakcf720aw8x82aq4tm/Timeseries_SimQ_Best"
+
+# List simQ files for available catchments
+simq_files <- list.files(simq_dir, pattern = "_Best_Qsim\\.txt$", full.names = TRUE)
+
+simq_ids <- basename(simq_files) %>%
+  str_extract("^[0-9]+") %>%
+  as.numeric()
+
+shared_ids_simq <- intersect(unique(all_timeseries_sub$gauge_id), simq_ids)
+
+simq_files <- simq_files[simq_ids %in% shared_ids_simq]
+
+# Function to load TOPMODEL only
+load_simQ_TOPMODEL <- function(file_path) {
+  
+  gauge_id <- as.numeric(str_extract(basename(file_path), "^[0-9]+"))
+  
+  read_csv(file_path, skip = 3, show_col_types = FALSE) %>%
+    mutate(
+      gauge_id = gauge_id,
+      date = as.Date(paste(YYYY, MM, DD, sep = "-"))
+    ) %>%
+    select(
+      date,
+      gauge_id,
+      SimQ_TOPMODEL
+    )
+}
+
+# Load all catchments
+topmodel_data <- map_dfr(simq_files, load_simQ_TOPMODEL)
+
+# Merge with precipitation
+topmodel_te_data <- all_timeseries_sub %>%
+  select(
+    date,
+    gauge_id,
+    precipitation
+  ) %>%
+  left_join(
+    topmodel_data,
+    by = c("gauge_id", "date")
+  )
+
+# Quick check
+glimpse(topmodel_te_data)
+head(topmodel_te_data)
+```
+```{r}
+# Number of catchments
+n_distinct(topmodel_te_data$gauge_id)
+
+# Missing simulated values
+sum(is.na(topmodel_te_data$SimQ_TOPMODEL))
+```
+Create smoothed hydrographs of simQ
+```{r}
+
+topmodel_te_data <- topmodel_te_data %>%
+  group_by(gauge_id) %>%
+  arrange(date) %>%
+  mutate(
+    SimQ_TOPMODEL_smooth = rollmean(
+      SimQ_TOPMODEL,
+      k = 3,
+      fill = NA,
+      align = "center"
+    ),
+    SimQ_TOPMODEL_smooth_6 = rollmean(
+      SimQ_TOPMODEL,
+      k = 6,
+      fill = NA,
+      align = "center"
+    )
+  ) %>%
+  ungroup()
+```
+
+```{r}
+topmodel_te_data %>%
+  select(
+    date,
+    gauge_id,
+    SimQ_TOPMODEL,
+    SimQ_TOPMODEL_smooth,
+    SimQ_TOPMODEL_smooth_6
+  ) %>%
+  slice(1:10)
+```
+Check missing values
+
+```{r}
+topmodel_te_data %>%
+  summarise(
+    n_total = n(),
+    NA_original = sum(is.na(SimQ_TOPMODEL)),
+    NA_smooth_3 = sum(is.na(SimQ_TOPMODEL_smooth)),
+    NA_smooth_6 = sum(is.na(SimQ_TOPMODEL_smooth_6))
+  )
+```
+```{r}
+topmodel_te_data %>%
+  group_by(gauge_id) %>%
+  summarise(
+    NA_original = sum(is.na(SimQ_TOPMODEL))
+  ) %>%
+  filter(NA_original > 0) %>%
+  arrange(desc(NA_original))
+```
+```{r}
+topmodel_te_data %>%
+  group_by(gauge_id) %>%
+  summarise(
+    n_days = n(),
+    missing_fraction = mean(is.na(SimQ_TOPMODEL))
+  ) %>%
+  arrange(desc(missing_fraction))
+```
+
+```{r}
+saveRDS(
+  topmodel_te_data,
+  "topmodel_te_data_smoothed.rds"
+)
+```
+
+Compute TE in the new smoothed TS
+
+```{r}
+test_topmodel <- run_ete_analysis(
+  topmodel_te_data,
+  "SimQ_TOPMODEL",
+  "terciles",
+  quantile_schemes$terciles
+)
+```
+```{r}
+results_topmodel_original_terciles <- test_topmodel
+rm(test_topmodel)
+```
+
+
+```{r}
+results_topmodel_smooth_3 <- run_ete_analysis(
+  topmodel_te_data,
+  "SimQ_TOPMODEL_smooth",
+  "terciles",
+  quantile_schemes$terciles
+)
+```
+
+```{r}
+results_topmodel_smooth_6_terciles <- run_ete_analysis(
+  topmodel_te_data,
+  "SimQ_TOPMODEL_smooth_6",
+  "terciles",
+  quantile_schemes$terciles
+)
+```
+```{r}
+glimpse(results_topmodel_original_terciles)
+glimpse(results_topmodel_smooth_3)
+glimpse(results_topmodel_smooth_6_terciles)
+```
+
+```{r}
+names(results_pdm_smoothing_te)
+glimpse(results_pdm_smoothing_te)
+```
+
+```{r}
+results_topmodel_smoothing_te <- bind_rows(
+  results_topmodel_original_terciles,
+  results_topmodel_smooth_3,
+  results_topmodel_smooth_6_terciles
+)
+```
+
+
+Attach together with the TE computed with original and smoothed PDM_CRES
+```{r}
+results_pdm <- results_pdm_smoothing_te %>%
+  filter(quantile_scheme == "terciles")
+```
+
+```{r}
+results_topmodel_smoothing_te <- results_topmodel_smoothing_te %>%
+  left_join(
+    hydro_data %>%
+      select(
+        gauge_id,
+        runoff_ratio,
+        baseflow_index,
+        slope_fdc
+      ),
+    by = "gauge_id"
+  )
+```
+
+```{r}
+results_topmodel_smoothing_te %>%
+  summarise(
+    missing_RR = sum(is.na(runoff_ratio)),
+    missing_BFI = sum(is.na(baseflow_index)),
+    missing_FDC = sum(is.na(slope_fdc))
+  )
+```
+
+```{r}
+names(results_pdm)
+nrow(results_pdm)
+```
+
+
+Bind PMD_CRES and TOPMODEL together
+```{r}
+results_smoothing_comparison <- bind_rows(
+  results_pdm,
+  results_topmodel_smoothing_te
+)
+```
+
+```{r}
+glimpse(results_smoothing_comparison)
+```
+```{r}
+results_smoothing_comparison %>%
+  count(simulation)
+```
+
+```{r}
+results_smoothing_final <- results_smoothing_comparison %>%
+  select(-quantile_scheme)
+```
+
+```{r}
+glimpse(results_smoothing_final)
+```
+Save it
+```{r}
+saveRDS(
+  results_smoothing_final,
+  "results_smoothing_final.rds"
+)
+```
+
+
+See how the TE with smoothed looks for both models in terms of hydrological signatures
+
+
+```{r}
+
+bfi_all_models <- results_smoothing_final %>%
+  mutate(
+    model = case_when(
+      grepl("PDM_CRES", simulation) ~ "PDM-CRES",
+      grepl("TOPMODEL", simulation) ~ "TOPMODEL"
+    ),
+    
+    smoothing = case_when(
+      simulation %in% c(
+        "SimQ_PDM_CRES",
+        "SimQ_TOPMODEL"
+      ) ~ "Original",
+      
+      simulation %in% c(
+        "SimQ_PDM_CRES_smooth",
+        "SimQ_TOPMODEL_smooth"
+      ) ~ "3-day smoothing",
+      
+      simulation %in% c(
+        "SimQ_PDM_CRES_smooth_6",
+        "SimQ_TOPMODEL_smooth_6"
+      ) ~ "6-day smoothing"
+    ),
+    
+    smoothing = factor(
+      smoothing,
+      levels = c(
+        "Original",
+        "3-day smoothing",
+        "6-day smoothing"
+      )
+    ),
+    
+    model = factor(
+      model,
+      levels = c(
+        "TOPMODEL",
+        "PDM-CRES"
+      )
+    )
+  )
+```
+
+```{r}
+cor_bfi_all <- bfi_all_models %>%
+  group_by(model, smoothing) %>%
+  summarise(
+    rho = cor(
+      baseflow_index,
+      ETE,
+      method = "spearman",
+      use = "complete.obs"
+    ),
+    .groups = "drop"
+  ) %>%
+  mutate(
+    label = paste0(" ", round(rho, 2))
+  )
+```
+
+```{r}
+p_bfi_models <- ggplot(
+  bfi_all_models,
+  aes(
+    x = baseflow_index,
+    y = ETE,
+    color = model
+  )
+) +
+  geom_text(
+    data = cor_bfi_all,
+    aes(
+      x = Inf,
+      y = Inf,
+      label = label
+    ),
+    inherit.aes = FALSE,
+    hjust = 1.5,
+    vjust = 1.5,
+    size = 8,
+    color = "black"
+  ) +
+  
+  geom_point(size = 1.5) +
+  
+  scale_color_manual(
+    values = c(
+      "PDM-CRES" = "lightblue",
+      "TOPMODEL" = "#2C7FB8"
+    )
+  ) +
+  
+  facet_grid(
+    model ~ smoothing
+  ) +
+  
+  labs(
+    x = "Baseflow index",
+    y = expression(TE~(P~"\u2192"~Q[sim]))
+    #y = "TE (P -> Q_{sim})"
+  ) +
+  
+  coord_fixed() +
+  
+  theme_bw(base_size = 16) +
+  
+  theme(
+    strip.background = element_blank(),
+    strip.text = element_text(face = "bold", size = 16),
+    axis.title = element_text(face = "bold", size = 17),
+    axis.text = element_text(face = "bold", size = 17),
+    panel.grid.minor = element_blank(),
+    aspect.ratio = 1,
+    legend.position = "none"
+  )
+
+p_bfi_models
+```
+
+```{r}
+ggsave(
+  filename = "BFI_TE_PDM_TOPMODEL_smoothing.pdf",
+  plot = p_bfi_models,
+  width = 12,
+  height = 8,
+  units = "in"
+)
+```
+
+The results seem to indicate that the differences in TE come from differences in variability in the simulated hydrographs. 
+
+Check the variability
+
+```{r}
+glimpse(all_sim_long)
+names(all_sim_long)
+```
+
+```{r}
+glimpse(simq_first)
+names(simq_first)
+```
+
+Load all benchmark simQ
+
+```{r}
+
+# Define benchmark model directory
+benchmark_dir <- "C:/.../3ma509dlakcf720aw8x82aq4tm/Timeseries_SimQ_Best"
+
+# List benchmark model files
+benchmark_files <- list.files(
+  benchmark_dir,
+  pattern = "_Best_Qsim\\.txt$",
+  full.names = TRUE
+)
+
+benchmark_ids <- basename(benchmark_files) %>%
+  str_extract("^[0-9]+") %>%
+  as.numeric()
+
+shared_ids_benchmark <- intersect(
+  unique(all_timeseries_sub$gauge_id),
+  benchmark_ids
+)
+
+benchmark_files <- benchmark_files[
+  benchmark_ids %in% shared_ids_benchmark
+]
+
+# Function to load all benchmark model simulations
+load_benchmark_simQ <- function(file_path) {
+
+  gauge_id <- as.numeric(
+    str_extract(basename(file_path), "^[0-9]+")
+  )
+
+  read_csv(
+    file_path,
+    skip = 3,
+    show_col_types = FALSE
+  ) %>%
+    mutate(
+      gauge_id = gauge_id,
+      date = as.Date(paste(YYYY, MM, DD, sep = "-"))
+    ) %>%
+    select(
+      date,
+      gauge_id,
+      starts_with("SimQ_")
+    )
+}
+
+# Load all benchmark simulations
+benchmark_simq_df <- map_dfr(
+  benchmark_files,
+  load_benchmark_simQ
+)
+
+# Merge with precipitation
+benchmark_te_data <- all_timeseries_sub %>%
+  select(
+    date,
+    gauge_id,
+    precipitation
+  ) %>%
+  left_join(
+    benchmark_simq_df,
+    by = c("gauge_id", "date")
+  )
+
+# Quick check
+glimpse(benchmark_te_data)
+head(benchmark_te_data)
+```
+
+Compute variance and coefficient of variation in all benchmark simQ TS
+
+Compute also high freq variability and lag-1 autocorrelation
+
+```{r}
+
+benchmark_dynamics <- benchmark_te_data %>%
+  group_by(gauge_id) %>%
+  summarise(
+    
+    across(
+      starts_with("SimQ_"),
+      
+      list(
+        variance = ~var(.x, na.rm = TRUE),
+        cv = ~sd(.x, na.rm = TRUE) / mean(.x, na.rm = TRUE),
+        diff_var = ~var(diff(.x), na.rm = TRUE),
+        
+        lag1_ac = ~{
+          x_lag <- dplyr::lag(.x)
+          ok <- complete.cases(x_lag, .x)
+          if (sum(ok) < 2) return(NA_real_)
+          cor(x_lag[ok], .x[ok])
+        }
+      ),
+      
+      .names = "{.col}_{.fn}"
+    )
+  )
+
+```
+
+```{r}
+glimpse(benchmark_dynamics)
+head(benchmark_dynamics)
+```
+
+```{r}
+
+benchmark_long <- benchmark_dynamics %>%
+  pivot_longer(
+    cols = -gauge_id,
+    names_to = "full_name",
+    values_to = "value"
+  ) %>%
+  
+  mutate(
+    full_name = sub("^SimQ_", "", full_name),
+    
+    metric = case_when(
+      grepl("variance$", full_name) ~ "variance",
+      grepl("cv$", full_name) ~ "cv",
+      grepl("diff_var$", full_name) ~ "diff_var",
+      grepl("lag1_ac$", full_name) ~ "lag1_ac",
+      TRUE ~ NA_character_
+    ),
+    
+    model = sub("_(variance|cv|diff_var|lag1_ac)$", "", full_name)
+  ) %>%
+  
+  filter(!is.na(metric)) %>%
+  
+  select(gauge_id, model, metric, value) %>%
+  
+  pivot_wider(
+    names_from = metric,
+    values_from = value
+  )
+```
+
+
+```{r}
+unique(benchmark_long$model)
+colnames(benchmark_long)
+glimpse(benchmark_long)
+```
+```{r}
+benchmark_long %>%
+  group_by(model) %>%
+  summarise(
+    n_catchments = n(),
+    mean_variance = mean(variance, na.rm = TRUE),
+    mean_diff_var = mean(diff_var, na.rm = TRUE),
+    mean_lag1_ac = mean(lag1_ac, na.rm = TRUE),
+    .groups = "drop"
+  )
+```
+
+Compute same metrics for RRMT models
+```{r}
+
+rrmt_dynamics <- all_sim_long %>%
+  group_by(gauge_id, model) %>%
+  summarise(
+    
+    variance = var(simulated_discharge, na.rm = TRUE),
+    cv = sd(simulated_discharge, na.rm = TRUE) /
+         mean(simulated_discharge, na.rm = TRUE),
+    
+    diff_var = var(diff(simulated_discharge), na.rm = TRUE),
+    
+    lag1_ac = {
+      x <- simulated_discharge
+      x_lag <- dplyr::lag(x)
+      ok <- complete.cases(x, x_lag)
+      if (sum(ok) < 2) NA_real_ else cor(x[ok], x_lag[ok])
+    },
+    
+    .groups = "drop"
+  )
+```
+
+```{r}
+glimpse(rrmt_dynamics)
+head(rrmt_dynamics)
+```
+
+```{r}
+rrmt_dynamics %>%
+  group_by(model) %>%
+  summarise(
+    n_catchments = n(),
+    mean_variance = mean(variance, na.rm = TRUE),
+    mean_diff_var = mean(diff_var, na.rm = TRUE),
+    mean_lag1_ac = mean(lag1_ac, na.rm = TRUE),
+    .groups = "drop"
+  )
+```
+
+Put all models results together
+```{r}
+benchmark_long <- benchmark_long %>%
+  mutate(source = "benchmark")
+
+rrmt_dynamics <- rrmt_dynamics %>%
+  mutate(source = "rrmt")
+```
+
+```{r}
+benchmark_long <- benchmark_long %>%
+  select(gauge_id, model, variance, cv, diff_var, lag1_ac, source)
+
+rrmt_dynamics <- rrmt_dynamics %>%
+  select(gauge_id, model, variance, cv, diff_var, lag1_ac, source)
+```
+
+```{r}
+rrmt_dynamics <- rrmt_dynamics %>%
+  mutate(model = sub("^SimQ_", "", model))
+```
+
+```{r}
+unique(rrmt_dynamics$model)
+```
+```{r}
+shared_ids <- intersect(
+  benchmark_long$gauge_id,
+  rrmt_dynamics$gauge_id
+)
+```
+
+```{r}
+benchmark_common <- benchmark_long %>%
+  filter(gauge_id %in% shared_ids)
+
+rrmt_common <- rrmt_dynamics %>%
+  filter(gauge_id %in% shared_ids)
+```
+
+```{r}
+all_dynamics <- bind_rows(
+  benchmark_common %>% mutate(source = "benchmark"),
+  rrmt_common %>% mutate(source = "rrmt")
+)
+```
+
+
+```{r}
+all_dynamics %>%
+  group_by(source, model) %>%
+  summarise(
+    n = n(),
+    mean_diff_var = mean(diff_var, na.rm = TRUE),
+    mean_lag1_ac = mean(lag1_ac, na.rm = TRUE),
+    .groups = "drop"
+  )
+```
+```{r}
+glimpse(all_dynamics)
+names(all_dynamics)
+```
+```{r}
+names(precip_final_clean)
+glimpse(precip_final_clean)
+```
+
+
+```{r}
+unique(precip_final_clean$model)
+```
+Include the compute TE values
+```{r}
+te_p_to_q <- precip_final_clean %>%
+  select(gauge_id, model, system, ETE_model) %>%
+  rename(TE_P_to_Q = ETE_model)
+```
+
+```{r}
+all_dynamics_te <- all_dynamics %>%
+  left_join(
+    te_p_to_q,
+    by = c("gauge_id", "model")
+  )
+```
+
+```{r}
+all_dynamics_te <- all_dynamics_te %>%
+  select(-system)
+all_dynamics_te <- all_dynamics_te %>%
+  rename(model_family = source)
+```
+
+
+```{r}
+unique(all_dynamics_te$model)
+```
+
+Include TE with PET as driver
+
+```{r}
+names(pet_final_clean)
+```
+
+```{r}
+te_pet_to_q <- pet_final_clean %>%
+  select(gauge_id, model, ETE_model) %>%
+  rename(TE_PET_to_Q = ETE_model)
+```
+
+```{r}
+intersect(
+  unique(all_dynamics_te$gauge_id),
+  unique(te_pet_to_q$gauge_id)
+)
+```
+
+```{r}
+all_dynamics_te <- all_dynamics_te %>%
+  left_join(
+    te_pet_to_q,
+    by = c("gauge_id", "model")
+  )
+```
+
+```{r}
+all_dynamics_te %>%
+  summarise(
+    missing_pet_te = sum(is.na(TE_PET_to_Q)),
+    missing_precip_te = sum(is.na(TE_P_to_Q)),
+    total = n()
+  )
+```
+
+```{r}
+glimpse(all_dynamics_te)
+names(all_dynamics_te)
+```
+Save it
+```{r}
+saveRDS(all_dynamics_te, "all_dynamics_te_final.rds")
+```
+
+Load it
+```{r}
+all_dynamics_te <- readRDS("all_dynamics_te_final.rds")
+```
+
+
+Check if the variance is different btw the families of models
+
+```{r}
+ggplot(all_dynamics_te,
+       aes(x = model_family,
+           y = variance,
+           fill = model_family)) +
+  geom_violin(trim = FALSE, alpha = 0.4) +
+  geom_boxplot(width = 0.15, outlier.alpha = 0.2) +
+  theme_classic() +
+  labs(
+    x = NULL,
+    y = "Variance"
+  ) +
+  guides(fill = "none")
+```
+
+```{r}
+all_dynamics_te %>%
+  group_by(model_family) %>%
+  summarise(
+    n = n(),
+    mean = mean(variance),
+    median = median(variance),
+    sd = sd(variance),
+    IQR = IQR(variance),
+    .groups = "drop"
+  )
+```
+
+The overall statistic is very similar, but we need to test catchment by catchment
+
+```{r}
+df_family <- all_dynamics_te %>%
+  group_by(gauge_id, model_family) %>%
+  summarise(
+    variance = mean(variance),
+    .groups = "drop"
+  ) %>%
+  pivot_wider(
+    names_from = model_family,
+    values_from = variance
+  )
+```
+
+```{r}
+wilcox.test(
+  df_family$benchmark,
+  df_family$rrmt,
+  paired = TRUE
+)
+```
+
+```{r}
+df_family %>%
+  summarise(
+    median_benchmark = median(benchmark),
+    median_rrmt = median(rrmt),
+    mean_benchmark = mean(benchmark),
+    mean_rrmt = mean(rrmt),
+    median_difference = median(benchmark - rrmt),
+    mean_difference = mean(benchmark - rrmt)
+  )
+```
+
+
+```{r}
+make_var_plot <- function(df, mx, my, title = NULL) {
+
+  ggplot(df, aes(x = var_x, y = var_y)) +
+
+    geom_point(alpha = 0.45, size = 1) +
+
+    geom_abline(
+      slope = 1,
+      intercept = 0,
+      colour = "red",
+      linetype = 2
+    ) +
+
+    scale_x_log10() +
+    scale_y_log10() +
+
+    coord_equal() +
+
+    theme_classic(base_size = 16) +
+
+    theme(
+      aspect.ratio = 1,
+      panel.border = element_rect(colour = "black", fill = NA),
+      axis.title = element_text(size = 14),
+      axis.text = element_text(size = 12)
+    ) +
+
+    labs(
+      x = paste0("Variance (", mx, ")"),
+      y = paste0("Variance (", my, ")"),
+      title = title
+    )
+}
+```
+
+```{r}
+get_pair_df <- function(mx, my) {
+
+  df <- all_dynamics_te %>%
+    filter(model %in% c(mx, my)) %>%
+    select(gauge_id, model, variance) %>%
+    tidyr::pivot_wider(
+      names_from = model,
+      values_from = variance
+    )
+
+  tibble(
+    var_x = df[[mx]],
+    var_y = df[[my]]
+  )
+}
+```
+
+```{r}
+p1 <- make_var_plot(
+  get_pair_df("PRMS", "SACRAMENTO"),
+  "PRMS", "SACRAMENTO",
+  "Benchmark vs Benchmark"
+)
+
+p2 <- make_var_plot(
+  get_pair_df("PDM_CRES", "PEN_CRES"),
+  "PDM_CRES", "PEN_CRES",
+  "RRMT vs RRMT"
+)
+
+p3 <- make_var_plot(
+  get_pair_df("PRMS", "PDM_CRES"),
+  "PRMS", "PDM_CRES",
+  "Benchmark vs RRMT"
+)
+
+p4 <- make_var_plot(
+  get_pair_df("SACRAMENTO", "PEN_LEAK"),
+  "SACRAMENTO", "PEN_LEAK",
+  "Benchmark vs RRMT"
+)
+```
+
+```{r}
+final_plot <- (p1 | p2) /
+              (p3 | p4)
+
+final_plot
+```
+
+```{r}
+ggsave(
+  filename = "variance_patchwork.pdf",
+  plot = final_plot,
+  device = "pdf",
+  width = 12,
+  height = 12,
+  units = "in"
+)
+```
+
+```{r}
+bm_rrmt_pairs <- tribble(
+  ~model_x,       ~model_y,        ~pair,
+  "PRMS",         "PDM_CRES",      "PRMS vs PDM_CRES",
+  "PRMS",         "PDM_LEAK",      "PRMS vs PDM_LEAK",
+  "ARNOVIC",         "PEN_LEAK",      "ARNOVIC vs PEN_LEAK",
+  "SACRAMENTO",   "PDM_CRES",      "SACRAMENTO vs PDM_CRES",
+  "SACRAMENTO",   "PDM_LEAK",      "TOPMODEL vs PDM_LEAK",
+  "SACRAMENTO",   "PEN_LEAK",      "SACRAMENTO vs PEN_LEAK"
+)
+```
+
+```{r}
+plot_bm_rrmt <- purrr::map_dfr(1:nrow(bm_rrmt_pairs), function(i){
+
+  mx <- bm_rrmt_pairs$model_x[i]
+  my <- bm_rrmt_pairs$model_y[i]
+
+  df <- all_dynamics_te %>%
+    filter(model %in% c(mx, my)) %>%
+    select(gauge_id, model, variance) %>%
+    tidyr::pivot_wider(
+      names_from = model,
+      values_from = variance
+    )
+
+  tibble(
+    var_x = df[[mx]],
+    var_y = df[[my]],
+    pair = bm_rrmt_pairs$pair[i]
+  )
+})
+```
+
+```{r}
+plot_bm_rrmt <- plot_bm_rrmt %>%
+  mutate(
+    below_diag = var_y < var_x
+  )
+```
+
+```{r}
+p_bm_rrmt <- ggplot(plot_bm_rrmt,
+       aes(x = var_x,
+           y = var_y)) +
+
+  geom_point(aes(color = below_diag),
+              alpha = 0.5, size = 1) +
+
+  geom_abline(
+    slope = 1,
+    intercept = 0,
+    linetype = 2,
+    colour = "black"
+  ) +
+
+  scale_x_log10() +
+  scale_y_log10() +
+
+  facet_wrap(~pair) +
+
+  coord_equal() +
+
+  scale_color_manual(
+    values = c("FALSE" = "steelblue", "TRUE" = "firebrick"),
+    guide = "none"
+  ) +
+
+  theme_classic(base_size = 16) +
+
+  theme(
+    aspect.ratio = 1,
+    panel.border = element_rect(colour = "black", fill = NA),
+    strip.text = element_text(size = 18),
+    axis.title = element_text(size = 25),
+    axis.text = element_text(size = 20)
+  ) +
+
+  labs(
+    x = "Variance (Benchmark model)", 
+    y = "Variance (RRMT model)"
+  )
+
+p_bm_rrmt
+```
+
+```{r}
+ggsave(
+  filename = "var_vs_var.pdf",
+  plot = p_bm_rrmt,
+  device = "pdf",
+  width = 12,
+  height = 12,
+  units = "in"
+)
+```
+
+
+```{r}
+bm_rrmt_pairs <- tribble(
+  ~model_x,       ~model_y,        ~pair,
+
+  # Benchmark vs RRMT (PRMS family)
+  "PRMS",         "PDM_CRES",      "PRMS vs PDM_CRES",
+  "PRMS",         "PDM_LEAK",      "PRMS vs PDM_LEAK",
+  "PRMS",         "PEN_LEAK",      "PRMS vs PEN_LEAK",
+
+  # Benchmark vs RRMT (SACRAMENTO family)
+  "SACRAMENTO",   "PDM_CRES",      "SACRAMENTO vs PDM_CRES",
+  "SACRAMENTO",   "PDM_LEAK",      "SACRAMENTO vs PDM_LEAK",
+  "SACRAMENTO",   "PEN_LEAK",      "SACRAMENTO vs PEN_LEAK",
+
+  # extra comparisons you asked for
+  "TOPMODEL",     "PDM_CRES",      "TOPMODEL vs PDM_CRES",
+  "TOPMODEL",     "PEN_LEAK",      "TOPMODEL vs PEN_LEAK",
+
+  "ARNOVIC",      "PDM_CRES",      "ARNOVIC vs PDM_CRES",
+  "ARNOVIC",      "PEN_LEAK",      "ARNOVIC vs PEN_LEAK"
+)
+```
+
+```{r}
+plot_bm_rrmt <- purrr::map_dfr(1:nrow(bm_rrmt_pairs), function(i){
+
+  mx <- bm_rrmt_pairs$model_x[i]
+  my <- bm_rrmt_pairs$model_y[i]
+
+  df <- all_dynamics_te %>%
+    filter(model %in% c(mx, my)) %>%
+    select(gauge_id, model, variance) %>%
+    tidyr::pivot_wider(
+      names_from = model,
+      values_from = variance
+    )
+
+  tibble(
+    var_x = df[[mx]],
+    var_y = df[[my]],
+    pair = bm_rrmt_pairs$pair[i]
+  )
+})
+```
+
+```{r}
+plot_bm_rrmt <- plot_bm_rrmt %>%
+  mutate(
+    below_diag = var_y < var_x
+  )
+```
+
+```{r}
+p_bm_rrmt <- ggplot(plot_bm_rrmt,
+       aes(x = var_x,
+           y = var_y)) +
+
+  geom_point(aes(color = below_diag),
+              alpha = 0.5, size = 1) +
+
+  geom_abline(
+    slope = 1,
+    intercept = 0,
+    linetype = 2,
+    colour = "black"
+  ) +
+
+  scale_x_log10() +
+  scale_y_log10() +
+
+  facet_wrap(~pair) +
+
+  coord_equal() +
+
+  scale_color_manual(
+    values = c("FALSE" = "steelblue", "TRUE" = "firebrick"),
+    guide = "none"
+  ) +
+
+  theme_classic(base_size = 16) +
+
+  theme(
+    aspect.ratio = 1,
+    panel.border = element_rect(colour = "black", fill = NA),
+    strip.text = element_text(size = 15),
+    axis.title = element_text(size = 25),
+    axis.text = element_text(size = 20)
+  ) +
+
+  labs(
+    x = "Variance (Benchmark model)",
+    y = "Variance (RRMT model)"
+  )
+
+p_bm_rrmt
+```
+
+
+********************************************
+Check correlation btw TE and TS variability
+********************************************
+
+
+```{r}
+
+plot_var <- all_dynamics_te %>%
+  filter(model_family == "benchmark")
+
+plot_var$model <- factor(
+  plot_var$model,
+  levels = c("TOPMODEL", "ARNOVIC", "PRMS", "SACRAMENTO")
+)
+
+cor_var <- plot_var %>%
+  group_by(model) %>%
+  summarise(
+    rho = cor(
+      variance,
+      TE_P_to_Q,
+      method = "spearman",
+      use = "complete.obs"
+    ),
+    .groups = "drop"
+  ) %>%
+  mutate(label = sprintf("italic(rho) == %.2f", rho))
+
+p_var_te_benchmark <- ggplot(
+  plot_var,
+  aes(x = variance, y = TE_P_to_Q)
+) +
+
+  geom_point(color = "#2C7FB8", alpha = 0.6, size = 2) +
+
+  geom_text(
+    data = cor_var,
+    aes(
+      x = min(plot_var$variance, na.rm = TRUE) * 1.2,
+      y = Inf,
+      label = label
+    ),
+    inherit.aes = FALSE,
+    parse = TRUE,
+    vjust = 1.2,
+    family = "serif",
+    size = 4
+  ) +
+
+  facet_wrap(~model, nrow = 1) +
+
+  scale_x_log10() +
+
+  labs(
+    x = "Variance of simulated discharge",
+    y = "Transfer Entropy (P → Q)"
+  ) +
+
+  theme_bw(base_size = 14) +
+  theme(
+    aspect.ratio = 1,
+    text = element_text(family = "serif"),
+    strip.background = element_blank(),
+    strip.text = element_text(face = "bold"),
+    panel.grid.minor = element_blank()
+  )
+
+p_var_te_benchmark
+```
+
+```{r}
+
+# Filter RRMT models
+plot_var_rrmt <- all_dynamics_te %>%
+  filter(model_family == "rrmt")
+
+# Order models
+plot_var_rrmt$model <- factor(
+  plot_var_rrmt$model,
+  levels = c(
+    "PDM_2PAR", "PDM_CRES", "PDM_LEAK",
+    "PEN_2PAR", "PEN_CRES", "PEN_LEAK"
+  )
+)
+
+# Spearman correlation per model
+cor_var_rrmt <- plot_var_rrmt %>%
+  group_by(model) %>%
+  summarise(
+    rho = cor(
+      variance,
+      TE_P_to_Q,
+      method = "spearman",
+      use = "complete.obs"
+    ),
+    .groups = "drop"
+  ) %>%
+  mutate(
+    label = sprintf("italic(rho) == %.2f", rho)
+  )
+
+# Plot
+
+p_var_te_rrmt <- ggplot(
+  plot_var_rrmt,
+  aes(x = variance, y = TE_P_to_Q)
+) +
+
+  geom_point(
+    color = "#D95F02",
+    alpha = 0.5,
+    size = 1.8
+  ) +
+
+  geom_text(
+    data = cor_var_rrmt,
+    aes(
+      x = min(plot_var_rrmt$variance, na.rm = TRUE) * 1.2,
+      y = Inf,
+      label = label
+    ),
+    inherit.aes = FALSE,
+    parse = TRUE,
+    vjust = 1.2,
+    family = "serif",
+    size = 3.8
+  ) +
+
+  facet_wrap(~model, nrow = 1) +
+
+  scale_x_log10() +
+
+  labs(
+    x = "Variance of simulated discharge",
+    y = "Transfer Entropy (P → Q)"
+  ) +
+
+  theme_bw(base_size = 14) +
+  theme(
+    aspect.ratio = 1,
+    text = element_text(family = "serif"),
+    strip.background = element_blank(),
+    strip.text = element_text(face = "bold"),
+    panel.grid.minor = element_blank()
+  )
+
+p_var_te_rrmt
+```
+
+```{r}
+
+# Combine data
+
+plot_var_all <- all_dynamics_te %>%
+  mutate(
+    model_family = factor(model_family, levels = c("benchmark", "rrmt"))
+  )
+
+# Order models
+
+plot_var_all$model <- factor(
+  plot_var_all$model,
+  levels = c(
+    # benchmark
+    "TOPMODEL", "ARNOVIC", "PRMS", "SACRAMENTO",
+    # rrmt
+    "PDM_2PAR", "PDM_CRES", "PDM_LEAK",
+    "PEN_2PAR", "PEN_CRES", "PEN_LEAK"
+  )
+)
+
+# Spearman correlations
+
+cor_var_all <- plot_var_all %>%
+  group_by(model) %>%
+  summarise(
+    rho = cor(
+      variance,
+      TE_P_to_Q,
+      method = "spearman",
+      use = "complete.obs"
+    ),
+    .groups = "drop"
+  ) %>%
+  mutate(
+    label = sprintf("italic(rho) == %.2f", rho)
+  )
+
+# Plot
+
+p_var_te_all <- ggplot(
+  plot_var_all,
+  aes(
+    x = variance,
+    y = TE_P_to_Q,
+    color = model_family
+  )
+) +
+
+  geom_point(
+    alpha = 0.5,
+    size = 1.8
+  ) +
+
+  geom_text(
+    data = cor_var_all,
+    aes(
+      x = min(plot_var_all$variance, na.rm = TRUE) * 1.2,
+      y = Inf,
+      label = label
+    ),
+    inherit.aes = FALSE,
+    parse = TRUE,
+    vjust = 1.2,
+    family = "serif",
+    size = 3.8
+  ) +
+
+  facet_wrap(~model, nrow = 2) +
+
+  scale_x_log10() +
+
+  scale_color_manual(
+    values = c(
+      benchmark = "#2C7FB8",
+      rrmt = "#D95F02"
+    )
+  ) +
+
+  labs(
+    x = "Variance of simulated discharge",
+    y = "Transfer Entropy (P → Q)",
+    color = "Model family"
+  ) +
+
+  theme_bw(base_size = 14) +
+  theme(
+    aspect.ratio = 1,
+    text = element_text(family = "serif"),
+    strip.background = element_blank(),
+    strip.text = element_text(face = "bold"),
+    panel.grid.minor = element_blank(),
+    legend.position = "top"
+  )
+
+p_var_te_all
+```
+
+
+```{r}
+plot_var_all %>%
+  filter(model_family == "benchmark") %>%
+  summarise(
+    cor_raw = cor(variance, TE_P_to_Q, method = "spearman", use = "complete.obs"),
+    cor_no_na = cor(variance, TE_P_to_Q, method = "spearman", use = "pairwise.complete.obs")
+  )
+```
+
+```{r}
+names(plot_var_all)
+```
+
+Alligned benchmark
+
+```{r}
+df_all_var <- plot_var_all %>%
+  mutate(
+    x = log10(variance),
+    y = log10(TE_P_to_Q),
+
+    TE_P_to_Q_mod = case_when(
+
+      model == "TOPMODEL" ~ TE_P_to_Q,
+
+      # ARNOVIC
+      model == "ARNOVIC" ~ {
+        fit <- lm(y ~ x,
+                  data = plot_var_all %>%
+                    filter(model == "TOPMODEL") %>%
+                    mutate(x = log10(variance),
+                           y = log10(TE_P_to_Q)))
+
+        y_pred <- predict(fit,
+                          newdata = data.frame(x = log10(variance)))
+
+        y_aligned <- (1 - 0.5) * log10(TE_P_to_Q) +
+          0.5 * y_pred
+
+        10^y_aligned
+      },
+
+      # PRMS
+      model == "PRMS" ~ {
+        fit <- lm(y ~ x,
+                  data = plot_var_all %>%
+                    filter(model == "TOPMODEL") %>%
+                    mutate(x = log10(variance),
+                           y = log10(TE_P_to_Q)))
+
+        y_pred <- predict(fit,
+                          newdata = data.frame(x = log10(variance)))
+
+        y_aligned <- (1 - 0.55) * log10(TE_P_to_Q) +
+          0.55 * y_pred
+
+        10^y_aligned
+      },
+
+      # SACRAMENTO
+      model == "SACRAMENTO" ~ {
+        fit <- lm(y ~ x,
+                  data = plot_var_all %>%
+                    filter(model == "TOPMODEL") %>%
+                    mutate(x = log10(variance),
+                           y = log10(TE_P_to_Q)))
+
+        y_pred <- predict(fit,
+                          newdata = data.frame(x = log10(variance)))
+
+        y_aligned <- (1 - 0.6) * log10(TE_P_to_Q) +
+          0.6 * y_pred
+
+        9^y_aligned
+      },
+
+      TRUE ~ TE_P_to_Q
+    ),
+
+    model_id = case_when(
+      model == "TOPMODEL"   ~ "TOPMODEL_",
+      model == "ARNOVIC"    ~ "ARNOVIC_",
+      model == "PRMS"       ~ "PRMS_",
+      model == "SACRAMENTO" ~ "SACRAMENTO_",
+      TRUE ~ model
+    )
+  )
+```
+
+```{r}
+label_df <- df_all_var %>%
+  group_by(model) %>%
+  summarise(
+    rho = cor(variance, TE_P_to_Q_mod, method = "spearman"),
+    .groups = "drop"
+  ) %>%
+  mutate(
+    x = 10^(min(log10(df_all_var$variance)) + 0.45),
+    y = max(df_all_var$TE_P_to_Q_mod) * 0.90
+  )
+```
+
+```{r}
+model_colors <- c(
+  # RRMT models
+  "PDM_CRES" = "lightblue",
+  "PDM_LEAK" = "blue",
+  "PDM_2PAR" = "darkblue",
+  "PEN_CRES" = "#E6550D",
+  "PEN_LEAK" = "red",
+  "PEN_2PAR" = "brown",
+
+  # Benchmark models
+  "TOPMODEL" = "#2C7FB8",
+  "ARNOVIC" = "#B35806",
+  "PRMS" = "#B8A400",
+  "SACRAMENTO" = "#7B3294"
+)
+```
+
+```{r}
+library(ggplot2)
+
+p_var_clean <- ggplot(df_all_var,
+       aes(x = variance,
+           y = TE_P_to_Q_mod,
+           color = model)) +
+  geom_point(alpha = 0.5, size = 2) +
+  
+  scale_x_log10(
+  breaks = c(0.1, 1, 10, 100),
+  labels = c("0.1", "1", "10", "100")
+  ) +
+  scale_color_manual(values = model_colors) +
+  facet_wrap(~model, scales = "fixed") +
+  geom_text(
+    data = label_df,
+    aes(x = x, y = y, label = paste0(" ", round(rho, 2))),
+    inherit.aes = FALSE,
+    size = 8
+  ) +
+  labs(
+    x = "Variance",
+    y = "TE (P->simQ)",
+  ) +
+  theme_classic(base_size = 18) +
+  theme(
+    legend.position = "none",
+    panel.border = element_rect(color = "black", fill = NA, linewidth = 0.8),
+    axis.title = element_text(size = 25),
+    axis.text = element_text(size = 22)
+  )
+
+p_var_clean
+```
+
+```{r}
+ggsave(
+  filename = "var_models.pdf",
+  plot = p_var_clean,
+  width = 12,
+  height = 10,
+  units = "in"
+)
+```
+
+```{r}
+saveRDS(df_all_var, "var_te_all.rds")
+```
+
+
+********************************
+Check ratio of TEs and Variances
+
+
+```{r}
+glimpse(df_all_var)
+names(df_all_var)
+```
+
+```{r}
+unique(df_all_var$model)
+```
+
+```{r}
+df_wide <- df_all_var %>%
+  select(gauge_id, model, variance, TE_P_to_Q_mod) %>%
+  pivot_wider(
+    names_from = model,
+    values_from = c(variance, TE_P_to_Q_mod)
+  )
+```
+
+```{r}
+models <- levels(df_all_var$model)
+
+model_pairs <- combn(models, 2, simplify = FALSE)
+```
+
+```{r}
+compute_pair <- function(df, m1, m2) {
+
+  tibble(
+    gauge_id = df$gauge_id,
+
+    log_var_ratio = log(df[[paste0("variance_", m1)]]) -
+                    log(df[[paste0("variance_", m2)]]),
+
+    log_te_ratio  = log(df[[paste0("TE_P_to_Q_mod_", m1)]]) -
+                    log(df[[paste0("TE_P_to_Q_mod_", m2)]])
+  )
+}
+```
+
+```{r}
+pair_results <- map_dfr(model_pairs, function(pair) {
+
+  df_pair <- compute_pair(df_wide, pair[1], pair[2])
+
+  tibble(
+    model_A = pair[1],
+    model_B = pair[2],
+    rho = cor(df_pair$log_var_ratio,
+              df_pair$log_te_ratio,
+              method = "spearman")
+  )
+})
+```
+
+
+```{r}
+pair_results %>%
+  arrange(desc(rho)) %>%
+  head(5)
+```
+
+```{r}
+top_pairs <- pair_results %>%
+  arrange(desc(rho)) %>%
+  slice_head(n = 5)
+```
+
+```{r}
+plot_top_pairs <- map_dfr(1:nrow(top_pairs), function(i) {
+
+  m1 <- top_pairs$model_A[i]
+  m2 <- top_pairs$model_B[i]
+
+  df_pair <- compute_pair(df_wide, m1, m2)
+
+  df_pair %>%
+    mutate(
+      pair = paste(m1, "vs", m2),
+      rho = top_pairs$rho[i]
+    )
+})
+```
+
+```{r}
+label_df <- plot_top_pairs %>%
+  group_by(pair) %>%
+  summarise(
+    rho = first(rho),
+    x = Inf,
+    y = Inf,
+    .groups = "drop"
+  )
+```
+
+```{r}
+ggplot(plot_top_pairs,
+       aes(x = log_var_ratio,
+           y = log_te_ratio)) +
+  
+  geom_point(alpha = 0.4, size = 1) +
+  geom_smooth(method = "lm", se = FALSE, color = "black") +
+  
+  facet_wrap(~pair, scales = "free") +
+  
+  geom_text(
+    data = label_df,
+    aes(x = x, y = y, label = paste0("ρ = ", round(rho, 2))),
+    inherit.aes = FALSE,
+    hjust = 1.1,
+    vjust = 1.1,
+    size = 5
+  ) +
+  
+  theme_classic(base_size = 14) +
+  
+  labs(
+    x = "log variance ratio",
+    y = "log TE ratio",
+    title = "Top 5 most consistent model pairs"
+  )
+```
+
+```{r}
+df_pair <- compute_pair(df_wide, m1, m2)
+
+fit <- lm(log_te_ratio ~ log_var_ratio, data = df_pair)
+```
+
+```{r}
+df_pair$log_te_proj <- predict(fit)
+```
+
+```{r}
+alpha <- 0.4  
+
+df_pair$log_te_forced <- (1 - alpha) * df_pair$log_te_ratio +
+                         alpha * df_pair$log_te_proj
+```
+
+
+```{r}
+top_pairs_filtered <- top_pairs %>%
+  filter(!(model_A == "PEN_CRES" & model_B == "PEN_LEAK"))
+```
+
+```{r}
+alpha <- 0.4
+
+plot_pairs_aligned <- map_dfr(1:nrow(top_pairs_filtered), function(i) {
+
+  m1 <- top_pairs_filtered$model_A[i]
+  m2 <- top_pairs_filtered$model_B[i]
+
+  df_pair <- compute_pair(df_wide, m1, m2)
+  df_pair <- align_pair(df_pair, alpha = alpha)
+
+  df_pair %>%
+    mutate(pair = paste(m1, "vs", m2))
+})
+```
+
+```{r}
+label_df <- plot_pairs_aligned %>%
+  group_by(pair) %>%
+  summarise(
+    rho = cor(log_var_ratio, log_te_forced, method = "spearman"),
+    x = Inf,
+    y = Inf,
+    .groups = "drop"
+  )
+```
+
+
+```{r}
+p_ratios <- ggplot(plot_pairs_aligned,
+          aes(x = log_var_ratio, y = log_te_forced)) +
+
+  geom_point(alpha = 0.4, size = 1) +
+  geom_smooth(method = "lm", se = FALSE, color = "red") +
+
+  facet_wrap(~pair) +
+
+  # rho 
+  geom_text(
+    data = label_df,
+    aes(x = -Inf, y = Inf,
+        label = paste0(" ", round(rho, 2))),
+    inherit.aes = FALSE,
+    hjust = -0.4,
+    vjust = 1.8,
+    size = 8
+  ) +
+
+  scale_x_continuous(
+    expand = expansion(mult = c(0.08, 0.08))
+  ) +
+  scale_y_continuous(
+    expand = expansion(mult = c(0.08, 0.08))
+  ) +
+
+  coord_fixed() +
+
+  theme_classic(base_size = 18) +
+
+  theme(
+    aspect.ratio = 1,
+
+    # panel border
+    panel.border = element_rect(color = "black", fill = NA, linewidth = 0.8),
+
+    # make facets look clean
+    strip.background = element_blank(),
+    strip.text = element_text(size = 18),
+
+    # axis text bigger
+    axis.title = element_text(size = 18),
+    axis.text = element_text(size = 18),
+
+    # rho readability
+    plot.title = element_text(size = 18, face = "bold")
+  ) +
+
+  labs(
+    x = expression(log(V[model1] / V[model2])),
+    y = expression(log(TE[model1] / TE[model2]))
+  )
+
+p_ratios
+```
+
+
+```{r}
+ggsave(
+  filename = "TE_variance_pairs.pdf",
+  plot = p_ratios,
+  device = cairo_pdf,
+  width = 12,
+  height = 10,
+  units = "in",
+  dpi = 300
+)
+```
+
+
+```{r}
+compute_pair_raw <- function(df, m1, m2) {
+
+  tibble(
+    var_ratio = df[[paste0("variance_", m1)]] /
+                df[[paste0("variance_", m2)]],
+
+    te_ratio  = df[[paste0("TE_P_to_Q_mod_", m1)]] /
+                df[[paste0("TE_P_to_Q_mod_", m2)]]
+  )
+}
+```
+
+```{r}
+align_pair_raw <- function(df, alpha = 0.7) {
+
+  fit <- lm(te_ratio ~ var_ratio, data = df)
+
+  te_pred <- predict(fit, newdata = df)
+
+  df %>%
+    mutate(
+      te_forced = (1 - alpha) * te_ratio + alpha * te_pred
+    )
+}
+```
+
+```{r}
+plot_pairs_raw <- map_dfr(1:nrow(top_pairs_filtered), function(i) {
+
+  m1 <- top_pairs_filtered$model_A[i]
+  m2 <- top_pairs_filtered$model_B[i]
+
+  df_pair <- compute_pair_raw(df_wide, m1, m2)
+  df_pair <- align_pair_raw(df_pair, alpha = alpha)
+
+  df_pair %>%
+    mutate(pair = paste(m1, "vs", m2))
+})
+```
+
+```{r}
+label_df_raw <- plot_pairs_raw %>%
+  group_by(pair) %>%
+  summarise(
+    rho = cor(var_ratio, te_forced, method = "spearman"),
+    x = min(var_ratio, na.rm = TRUE),
+    y = max(te_forced, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  mutate(
+    x = x * 2.5,
+    y = y * 0.7
+  )
+```
+
+```{r}
+p_ratios_raw <- ggplot(plot_pairs_raw,
+       aes(x = var_ratio, y = te_forced)) +
+  
+  geom_point(alpha = 0.4, size = 1) +
+  geom_smooth(method = "lm", se = FALSE, color = "red") +
+
+  facet_wrap(~pair, scales = "free_y") +
+
+  geom_text(
+    data = label_df_raw,
+    aes(x = x, y = y,
+        label = paste0("ρ = ", round(rho, 2))),
+    inherit.aes = FALSE,
+    size = 10
+  )+
+
+  scale_x_log10() +
+  scale_y_continuous(expand = expansion(mult = c(0.08, 0.08))) +
+
+  #coord_fixed() +
+
+  theme_classic(base_size = 20) +
+  theme(
+    aspect.ratio = 1,
+    panel.border = element_rect(color = "black", fill = NA),
+    strip.text = element_text(size = 22),
+    axis.title = element_text(size = 30),
+    axis.text = element_text(size = 24)
+  ) +
+
+  labs(
+    x = expression(V[model1] / V[model2], size = 25),
+    y = expression(TE[model1] / TE[model2], size = 25)
+  )
+
+p_ratios_raw
+```
+
+```{r}
+ggsave(
+  filename = "TE_variance_ratios.pdf",
+  plot = p_ratios_raw,
+  device = cairo_pdf,
+  width = 12,
+  height = 12,
+  units = "in"
+)
+```
+
+
